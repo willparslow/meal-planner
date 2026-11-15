@@ -1,5 +1,4 @@
 import { firebaseConfig, FIREBASE_VERSION } from './firebase-config.js';
-import { SEED } from './seed.js';
 
 /* ------------------------------------------------------------------ *
  *  Meal Planner — plan meals, check stock, shop offline.
@@ -20,6 +19,11 @@ let meta = {};           // { fromCache, pending, exists }
 let unsub = null;
 let confirmFn = null;
 let saveError = null;   // shown in the header if the server rejects a change
+let me = null;          // signed-in person: { uid, email, name, verified }
+let hid = null;         // the family space currently open
+let onboarding = null;  // { screen: 'loading'|'welcome'|'create'|'invited'|'verify'|'error', ... } while not in a family
+let adminData = null;   // admin-only info, loaded when Settings is opened
+let isAdminUser = false;
 
 const ls = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
@@ -54,20 +58,121 @@ function setPath(obj, path, v) {
 }
 function update(changes) { store.update(changes); }
 
-/* ---------------- stores ---------------- */
+/* ---------------- stores ----------------
+ * Both stores expose the same API. The Firebase one is the real thing; the demo one simulates the
+ * same server (several families, invites, codes) in this browser so every flow can be tried and tested.
+ * Data model:
+ *   households/{id}   one family: name, memberEmails[], members{key:{name,email}}, pendingInvites{key:{email,at}},
+ *                     createdWithCode, plus the plan itself (meals, ingredients, weeks, aisles, shop)
+ *   invites/{email}   a waiting email invite: householdId, householdName, invitedBy, at
+ *   inviteCodes/{c}   admin-made, single-use codes for creating a family: usedBy, usedByName, usedAt
+ *   starter/current   meals + ingredients + aisles new families can start with (admin publishes)
+ */
+const keyOf = (email) => String(email).toLowerCase().replace(/[^a-z0-9]/g, '_');
+const familyErr = (msg) => Object.assign(new Error(msg), { friendly: msg });
+const CODE_WORDS = ['PLUM', 'FIG', 'PEAR', 'LIME', 'KIWI', 'MINT', 'SAGE', 'BEAN', 'CORN', 'LEEK', 'PEA', 'OAT', 'RYE', 'NUT', 'BAY', 'DILL', 'KALE', 'YAM', 'DATE', 'CHIVE'];
+function makeCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const r = crypto.getRandomValues(new Uint32Array(6));
+  return `${CODE_WORDS[r[0] % CODE_WORDS.length]}-${[1, 2, 3, 4, 5].map((i) => chars[r[i] % chars.length]).join('')}`;
+}
+function starterFrom(d) {
+  return {
+    ingredients: d.ingredients || {}, meals: Object.fromEntries(Object.entries(d.meals || {}).map(([id, m]) => [id, { name: m.name, ings: m.ings || {} }])),
+    aisles: d.aisles || [], updatedAt: Date.now(),
+    mealCount: Object.keys(d.meals || {}).length, ingCount: Object.keys(d.ingredients || {}).length,
+  };
+}
+function newFamilyData(name, me, starter) {
+  const base = emptyData();
+  if (starter) { base.ingredients = starter.ingredients || {}; base.meals = starter.meals || {}; if (starter.aisles?.length) base.aisles = starter.aisles; }
+  return { ...base, name, memberEmails: [me.email], members: { [keyOf(me.email)]: { name: me.name, email: me.email } }, pendingInvites: {}, createdAt: Date.now() };
+}
+
 function demoStore() {
-  const KEY = 'mp.demo';
-  let data = null;
-  try { data = JSON.parse(ls.get(KEY) || 'null'); } catch { data = null; }
-  let cb = null;
-  const emit = () => cb && cb(data ? structuredClone(data) : null, { exists: !!data });
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {} emit(); };
+  const params = new URLSearchParams(location.search);
+  const email = (params.get('as') || 'will@demo.test').toLowerCase();
+  const KEY = 'mp.fakedb';
+  const load = () => { try { return JSON.parse(ls.get(KEY)) || null; } catch { return null; } };
+  let db = load() || { households: {}, invites: {}, codes: {}, starter: null };
+  const save = () => { ls.set(KEY, JSON.stringify(db)); emit(); };
+  const user = { uid: keyOf(email), email, name: email.split('@')[0].replace(/^./, (c) => c.toUpperCase()), verified: true };
+  const isAdminUser = email.startsWith('will');
+  let current = null, cb = null, errCb = null;
+  function emit() {
+    if (!cb || !current) return;
+    const h = db.households[current];
+    if (h && !h.memberEmails.includes(email)) return errCb?.({ code: 'permission-denied' });
+    cb(h ? structuredClone(h) : null, { exists: !!h });
+  }
+  addEventListener('storage', (e) => { if (e.key === KEY) { db = load() || db; emit(); } });
+  const tick0 = () => new Promise((r) => setTimeout(r, 0));
   return {
     kind: 'demo',
-    start(fn) { cb = fn; setTimeout(emit, 0); return () => { cb = null; }; },
-    seed(empty) { data = empty ? emptyData() : structuredClone(SEED); save(); },
-    update(changes) { for (const [p, v] of Object.entries(changes)) setPath(data, p, v); save(); },
-    replace(d) { data = d; save(); },
+    me: () => user,
+    async findFamily() {
+      await tick0();
+      const cached = ls.get(`mp.hid:${user.uid}`);
+      if (cached && db.households[cached]?.memberEmails.includes(email)) return cached;
+      return Object.keys(db.households).find((id) => db.households[id].memberEmails.includes(email)) || null;
+    },
+    async getInvite() { await tick0(); return db.invites[email] || null; },
+    async starterInfo() { await tick0(); return db.starter ? { mealCount: db.starter.mealCount, ingCount: db.starter.ingCount, updatedAt: db.starter.updatedAt } : null; },
+    async createFamily({ name, code, starter }) {
+      await tick0();
+      if (!isAdminUser) {
+        const c = db.codes[code];
+        if (!c) throw familyErr('That invite code isn’t right. Check it with Will.');
+        if (c.usedBy) throw familyErr('That invite code has already been used.');
+      }
+      const id = 'f' + rid();
+      db.households[id] = { ...newFamilyData(name, user, starter ? db.starter : null), createdWithCode: code || null };
+      if (code && db.codes[code]) Object.assign(db.codes[code], { usedBy: id, usedByName: name, usedAt: Date.now() });
+      save(); return id;
+    },
+    async joinFamily(inv) {
+      await tick0();
+      const h = db.households[inv.householdId];
+      if (!h) throw familyErr('That family space no longer exists.');
+      if (!h.memberEmails.includes(email)) h.memberEmails.push(email);
+      h.members[keyOf(email)] = { name: user.name, email };
+      delete h.pendingInvites[keyOf(email)]; delete db.invites[email];
+      save(); return inv.householdId;
+    },
+    async declineInvite() { delete db.invites[email]; save(); },
+    async invite(to) {
+      await tick0();
+      if (db.invites[to]) throw familyErr(`${to} already has an invite waiting.`);
+      const h = db.households[current];
+      if (h.memberEmails.includes(to)) throw familyErr(`${to} is already in this family.`);
+      db.invites[to] = { householdId: current, householdName: h.name, invitedBy: user.name, at: Date.now() };
+      h.pendingInvites[keyOf(to)] = { email: to, at: Date.now() }; save();
+    },
+    async cancelInvite(to) { delete db.invites[to]; delete db.households[current].pendingInvites[keyOf(to)]; save(); },
+    async removeMember(who) {
+      const h = db.households[current];
+      h.memberEmails = h.memberEmails.filter((e) => e !== who); delete h.members[keyOf(who)];
+      const id = current;
+      if (!h.memberEmails.length) delete db.households[id];
+      save();
+    },
+    async isAdmin() { return isAdminUser; },
+    async admin() {
+      await tick0();
+      return {
+        codes: Object.entries(db.codes).map(([code, c]) => ({ code, ...c })).sort((a, b) => b.createdAt - a.createdAt),
+        starter: db.starter && { mealCount: db.starter.mealCount, ingCount: db.starter.ingCount, updatedAt: db.starter.updatedAt },
+        families: Object.entries(db.households).map(([id, h]) => ({ id, name: h.name, count: h.memberEmails.length })),
+      };
+    },
+    async newCode() { const code = makeCode(); db.codes[code] = { usedBy: null, createdAt: Date.now() }; save(); return code; },
+    async deleteCode(code) { delete db.codes[code]; save(); },
+    async publishStarter(d) { db.starter = starterFrom(d); save(); },
+    open(id) { current = id; },
+    close() { current = null; },
+    start(fn, onErr) { cb = fn; errCb = onErr; setTimeout(emit, 0); return () => { cb = null; }; },
+    update(changes) { const h = db.households[current]; for (const [p, v] of Object.entries(changes)) setPath(h, p, v); save(); },
+    signOut() { location.search = ''; },
   };
 }
 
@@ -85,7 +190,14 @@ async function firebaseStore() {
     localCache: fs.persistentLocalCache({ tabManager: fs.persistentSingleTabManager({ forceOwnership: true }) }),
   });
   const auth = fa.getAuth(fapp);
-  const ref = fs.doc(db, 'households', 'home');
+  let ref = null;
+  const H = (id) => fs.doc(db, 'households', id);
+  const D = (...p) => fs.doc(db, ...p);
+  const meNow = () => {
+    const u = auth.currentUser; if (!u) return null;
+    const email = (u.email || '').toLowerCase();
+    return { uid: u.uid, email, name: u.displayName || email.split('@')[0], verified: u.emailVerified };
+  };
   const toFs = (changes) => {
     const u = {};
     for (const [p, v] of Object.entries(changes)) u[p] = v === DEL ? fs.deleteField() : v;
@@ -94,10 +206,13 @@ async function firebaseStore() {
   return {
     kind: 'firebase',
     auth,
+    me: meNow,
     onAuth: (fn) => fa.onAuthStateChanged(auth, fn),
     signIn: (e, p) => fa.signInWithEmailAndPassword(auth, e, p),
-    signUp: (e, p) => fa.createUserWithEmailAndPassword(auth, e, p),
+    signUp: async (e, p) => { const c = await fa.createUserWithEmailAndPassword(auth, e, p); await fa.sendEmailVerification(c.user).catch(() => {}); },
     reset: (e) => fa.sendPasswordResetEmail(auth, e),
+    sendVerification: () => fa.sendEmailVerification(auth.currentUser),
+    async reloadUser() { await auth.currentUser.reload(); await auth.currentUser.getIdToken(true); return meNow(); },
     async google() {
       const provider = new fa.GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
@@ -105,24 +220,109 @@ async function firebaseStore() {
       await fa.signInWithPopup(auth, provider);
     },
     signOut: () => fa.signOut(auth),
+
+    /** Which family is this person in? Cached id first (works offline), then ask the server. */
+    async findFamily() {
+      const me = meNow();
+      const cached = ls.get(`mp.hid:${me.uid}`);
+      if (cached) return cached;   // the snapshot listener notices if they've since been removed
+      try {
+        const res = await fs.getDocs(fs.query(fs.collection(db, 'households'), fs.where('memberEmails', 'array-contains', me.email), fs.limit(1)));
+        if (!res.empty) return res.docs[0].id;
+      } catch (e) { if (e.code !== 'permission-denied') throw e; }
+      // One-off: the original plan from before family spaces. Its owners add themselves to it.
+      try {
+        const legacy = await fs.getDoc(H('home'));
+        if (legacy.exists()) {
+          await fs.updateDoc(H('home'), {
+            name: legacy.data().name || 'The Parslows',
+            memberEmails: fs.arrayUnion(me.email),
+            [`members.${keyOf(me.email)}`]: { name: me.name, email: me.email },
+          });
+          return 'home';
+        }
+      } catch { /* not one of its owners */ }
+      return null;
+    },
+    async getInvite() {
+      const snap = await fs.getDoc(D('invites', meNow().email));
+      return snap.exists() ? snap.data() : null;
+    },
+    async starterInfo() {
+      const s = await fs.getDoc(D('starter', 'current'));
+      return s.exists() ? { mealCount: s.data().mealCount, ingCount: s.data().ingCount, updatedAt: s.data().updatedAt } : null;
+    },
+    async createFamily({ name, code, starter }) {
+      const me = meNow();
+      const newRef = fs.doc(fs.collection(db, 'households'));
+      let st = null;
+      if (starter) { const s = await fs.getDoc(D('starter', 'current')); st = s.exists() ? s.data() : null; }
+      const data = { ...newFamilyData(name, me, st), createdWithCode: code || '' };
+      if (!code) { await fs.setDoc(newRef, data); return newRef.id; }   // admin only
+      const codeRef = D('inviteCodes', code);
+      await fs.runTransaction(db, async (tx) => {
+        const c = await tx.get(codeRef).catch(() => null);
+        if (!c || !c.exists()) throw familyErr('That invite code isn’t right. Check it with Will.');
+        if (c.data().usedBy) throw familyErr('That invite code has already been used.');
+        tx.set(newRef, data);
+        tx.update(codeRef, { usedBy: newRef.id, usedByName: name, usedAt: Date.now() });
+      });
+      return newRef.id;
+    },
+    async joinFamily(inv) {
+      const me = meNow();
+      const batch = fs.writeBatch(db);
+      batch.update(H(inv.householdId), {
+        memberEmails: fs.arrayUnion(me.email),
+        [`members.${keyOf(me.email)}`]: { name: me.name, email: me.email },
+        [`pendingInvites.${keyOf(me.email)}`]: fs.deleteField(),
+      });
+      batch.delete(D('invites', me.email));
+      await batch.commit();
+      return inv.householdId;
+    },
+    declineInvite: () => fs.deleteDoc(D('invites', meNow().email)),
+    async invite(to) {
+      if (S.memberEmails.includes(to)) throw familyErr(`${to} is already in this family.`);
+      try {
+        await fs.setDoc(D('invites', to), { householdId: ref.id, householdName: S.name || 'our family', invitedBy: meNow().name, at: Date.now() });
+      } catch (e) {
+        throw familyErr(e.code === 'permission-denied' ? `${to} already has an invite waiting from another family.` : `Couldn't send the invite: ${e.code || e.message}`);
+      }
+      await fs.updateDoc(ref, { [`pendingInvites.${keyOf(to)}`]: { email: to, at: Date.now() } });
+    },
+    async cancelInvite(to) {
+      await fs.deleteDoc(D('invites', to)).catch(() => {});
+      await fs.updateDoc(ref, { [`pendingInvites.${keyOf(to)}`]: fs.deleteField() });
+    },
+    async removeMember(who) {
+      if (S.memberEmails.length === 1 && S.memberEmails[0] === who) return fs.deleteDoc(ref);   // last one out
+      await fs.updateDoc(ref, { memberEmails: fs.arrayRemove(who), [`members.${keyOf(who)}`]: fs.deleteField() });
+    },
+    async isAdmin() { try { await fs.getDoc(D('admin', 'check')); return true; } catch { return false; } },
+    async admin() {
+      const [codes, st, fams] = await Promise.all([
+        fs.getDocs(fs.collection(db, 'inviteCodes')),
+        fs.getDoc(D('starter', 'current')),
+        fs.getDocs(fs.collection(db, 'households')),
+      ]);
+      return {
+        codes: codes.docs.map((d) => ({ code: d.id, ...d.data() })).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)),
+        starter: st.exists() ? { mealCount: st.data().mealCount, ingCount: st.data().ingCount, updatedAt: st.data().updatedAt } : null,
+        families: fams.docs.map((d) => ({ id: d.id, name: d.data().name || d.id, count: (d.data().memberEmails || []).length })),
+      };
+    },
+    async newCode() { const code = makeCode(); await fs.setDoc(D('inviteCodes', code), { usedBy: null, createdAt: Date.now() }); return code; },
+    deleteCode: (code) => fs.deleteDoc(D('inviteCodes', code)),
+    publishStarter: (d) => fs.setDoc(D('starter', 'current'), starterFrom(d)),
+
+    open(id) { ref = H(id); },
+    close() { ref = null; },
     start(fn, onErr) {
       return fs.onSnapshot(ref, { includeMetadataChanges: true }, (snap) => {
         fn(snap.exists() ? snap.data() : null, { exists: snap.exists(), fromCache: snap.metadata.fromCache, pending: snap.metadata.hasPendingWrites });
       }, onErr);
     },
-    // Never overwrite an existing plan: check the server first, and create the document only if it isn't there
-    async seed(empty) {
-      try {
-        await fs.runTransaction(db, async (tx) => {
-          const snap = await tx.get(ref);
-          if (snap.exists()) throw Object.assign(new Error('exists'), { code: 'already-exists' });
-          tx.set(ref, empty ? emptyData() : structuredClone(SEED));
-        });
-      } catch (e) {
-        toast(e.code === 'already-exists' ? 'Your plan already exists. Loading it…' : `Couldn't import: ${e.code || e.message}`);
-      }
-    },
-    replace(d) { return fs.setDoc(ref, d); },
     // Not awaited: when offline, Firestore applies the change locally at once and queues it.
     update(changes) {
       fs.updateDoc(ref, toFs(changes)).then(() => { if (saveError) { saveError = null; render(); } }).catch((e) => {
@@ -218,6 +418,7 @@ function render() {
   const keep = a && a.id && app.contains(a) && a.matches('input') ? { id: a.id, value: a.value, s: a.selectionStart, e: a.selectionEnd } : null;
   const sheetScroll = app.querySelector('.sheet')?.scrollTop;
 
+  if (onboarding) { app.innerHTML = renderOnboarding(); tabbar.hidden = true; return; }
   if (!S) { app.innerHTML = renderNoData(); tabbar.hidden = true; return; }
   const views = { plan: renderPlan, meals: renderMeals, stock: renderStock, shop: renderShop };
   app.innerHTML = (views[ui.tab] || renderPlan)() + renderModal();
@@ -236,16 +437,68 @@ function render() {
 }
 
 function renderNoData() {
-  if (store.kind === 'firebase' && meta.fromCache) {
-    return `<div class="splash"><div class="spinner"></div><p><b>Connecting…</b><br>The first time on a phone it needs signal to download your plan.<br>After that it works offline.</p></div>`;
+  return `<div class="splash"><div class="spinner"></div><p><b>Connecting…</b><br>The first time on a phone it needs signal to download your plan.<br>After that it works offline.</p></div>`;
+}
+
+/* ---- Family onboarding (signed in, not in a family yet) ---- */
+const logoImg = '<img class="logo" src="icons/icon-192.png" alt="" style="width:56px;height:56px;border-radius:14px;display:block">';
+function renderOnboarding() {
+  const o = onboarding;
+  const signedInAs = `<p class="lead">Signed in as ${esc(me?.email)}</p>`;
+  const signOut = '<button class="btn ghost" data-action="sign-out-now">Sign out</button>';
+  if (o.screen === 'loading') return '<div class="splash"><div class="spinner"></div><p>Finding your family space…</p></div>';
+  if (o.screen === 'error') {
+    return `<div class="onb">${logoImg}<h1>Can't reach the app</h1>
+      <p class="lead">${navigator.onLine ? `Something went wrong (${esc(o.msg)}).` : 'Your phone is offline. The first time you sign in, it needs signal to find your family space.'}</p>
+      <button class="btn primary" data-action="retry-family">Try again</button>${signOut}</div>`;
   }
-  return `${header('Welcome', '')}
-    <div class="card empty">
-      <b>Let's get your meal plan in</b>
-      I've converted your “3 Week Meal Plan” spreadsheet: 18 meals, 64 ingredients and the 3-week rotation.
-      <button class="btn primary" data-action="seed">Import my spreadsheet plan</button>
-      <button class="btn ghost" data-action="seed-empty">Start with a blank plan</button>
-    </div>`;
+  if (o.screen === 'verify') {
+    return `<div class="onb">${logoImg}<h1>Check your email</h1>
+      <p class="lead">We've sent a link to <b>${esc(me?.email)}</b>. Tap it to confirm it's your address, then come back here.</p>
+      <button class="btn primary" data-action="verified">I've confirmed it</button>
+      <button class="btn secondary" data-action="resend-verify">Send the email again</button>${signOut}</div>`;
+  }
+  if (o.screen === 'invited') {
+    const inv = o.invite;
+    return `<div class="onb">${logoImg}<h1>You're invited</h1>${signedInAs}
+      <div class="card pad">
+        <p class="note" style="padding:0">${esc(inv.invitedBy || 'Someone')} added you to</p>
+        <p class="famname">${esc(inv.householdName)}</p>
+        <p class="lead" style="margin:0">You'll share the same meals, plan and shopping list.</p>
+        <button class="btn primary" data-action="join-family" ${o.busy ? 'disabled' : ''}>${o.busy ? 'Joining…' : `Join ${esc(inv.householdName)}`}</button>
+        ${o.error ? `<p class="formerr">${esc(o.error)}</p>` : ''}
+      </div>
+      <button class="btn ghost" data-action="decline-invite">Not for me, decline</button>${signOut}</div>`;
+  }
+  if (o.screen === 'create') {
+    const st = o.starter;
+    const radio = (id, title, desc, on) => `<label class="choice ${on ? 'on' : ''}" for="start-${id}"><input type="radio" name="start" id="start-${id}" value="${id}" ${on ? 'checked' : ''}><span><b>${title}</b><span>${desc}</span></span></label>`;
+    return `<form class="onb" data-action="create-family">
+      <button type="button" class="back" data-action="onb-welcome">‹ Back</button>
+      <h1>Create your family space</h1>
+      <label class="fl" for="fam-new-name">Family name</label>
+      <input class="search" id="fam-new-name" name="name" placeholder="e.g. The Smiths" autocomplete="off" value="${esc(o.name || '')}" required>
+      ${isAdminUser ? '' : `<label class="fl" for="fam-code">Invite code</label>
+      <input class="search code" id="fam-code" name="code" placeholder="e.g. PLUM-7K2Q9" autocomplete="off" autocapitalize="characters" value="${esc(o.code || '')}" required>
+      <p class="note">Will gives you this. Each code works once.</p>`}
+      ${st ? `<p class="fl">Start with</p>
+      ${radio('starter', 'Starter meals', `${st.mealCount} meals and ${st.ingCount} ingredients from Will &amp; Tessa’s planner. Edit or delete any of them.`, o.start !== 'blank')}
+      ${radio('blank', 'A blank space', 'Add your own meals and ingredients from scratch.', o.start === 'blank')}` : ''}
+      <p class="note">Your weekly plan, stock check and shopping list start empty either way.</p>
+      ${o.error ? `<p class="formerr">${esc(o.error)}</p>` : ''}
+      <button class="btn primary" ${o.busy ? 'disabled' : ''}>${o.busy ? 'Creating…' : 'Create family space'}</button>
+    </form>`;
+  }
+  // welcome
+  return `<div class="onb">${logoImg}<h1>Welcome to Meal Planner</h1>${signedInAs}
+    <div class="card pad"><h2>Start a family space</h2>
+      <p class="lead" style="margin:0">Your own meals, plan, stock check and shopping list, shared with the people you invite.${isAdminUser ? '' : ' You’ll need an invite code from Will.'}</p>
+      <button class="btn primary" data-action="onb-create">Create a family space</button></div>
+    <div class="card pad"><h2>Joining your partner’s space?</h2>
+      <p class="lead" style="margin:0">Ask them to invite <b>${esc(me?.email)}</b> from Settings → Family, then tap below.</p>
+      <button class="btn secondary" data-action="check-invite" ${o.checking ? 'disabled' : ''}>${o.checking ? 'Checking…' : 'Check for my invite'}</button>
+      ${o.noInvite ? '<p class="note" style="padding:0">No invite yet for this email address.</p>' : ''}</div>
+    ${signOut}</div>`;
 }
 
 /* ---- Plan ---- */
@@ -285,10 +538,10 @@ function renderPlan() {
 
 /* ---- Meals / Ingredients / Settings ---- */
 function renderMeals() {
-  const tabs = [['meals', 'Meals'], ['ings', 'Ingredients'], ['settings', 'Aisles & settings']];
+  const tabs = [['meals', 'Meals'], ['ings', 'Ingredients'], ['settings', 'Settings']];
   const seg = `<div class="seg">${tabs.map(([k, l]) => `<button class="${ui.mealsTab === k ? 'on' : ''}" data-action="meals-tab" data-k="${k}">${l}</button>`).join('')}</div>`;
   if (ui.mealsTab === 'ings') return header('Ingredients', `${Object.keys(S.ingredients).length} ingredients`) + seg + renderIngredients();
-  if (ui.mealsTab === 'settings') return header('Settings', 'Aisle order matches your walk round the shop') + seg + renderSettings();
+  if (ui.mealsTab === 'settings') return header('Settings', esc(S.name || '')) + seg + renderFamily() + renderAdmin() + renderSettings();
   const meals = mealList();
   return `${header('Meals', `${meals.length} meals`)}${seg}
     <div class="addbar">
@@ -335,7 +588,7 @@ function renderIngredients() {
 function renderSettings() {
   const order = aisleOrder();
   const used = (a) => Object.values(S.ingredients).filter((i) => (i.aisle || 'Other') === a).length;
-  return `<div class="card"><h3>Aisle order</h3>
+  return `<p class="sect">Aisles</p><div class="card"><h3>Aisle order</h3>
       ${order.map((a, idx) => `<div class="ing-row"><input class="field" id="aisle-${idx}" data-action="rename-aisle" data-old="${esc(a)}" value="${esc(a)}" aria-label="Aisle name">
         <span class="note">${used(a)}</span>
         <button class="iconbtn" data-action="aisle-up" data-i="${idx}" ${idx === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
@@ -344,11 +597,50 @@ function renderSettings() {
     </div>
     <form class="addbar" data-action="add-aisle"><input id="new-aisle" name="name" placeholder="New aisle (e.g. Frozen)" autocomplete="off"><button>Add</button></form>
     <p class="note" style="margin-bottom:16px">Put aisles in the order you walk round the shop. The shopping list follows this order. An aisle can only be deleted once no ingredients use it.</p>
+    <p class="sect">Account</p>
     <button class="btn secondary" data-action="backup">Download a backup</button>
-    ${store.kind === 'firebase'
-      ? `<p class="note">Signed in as ${esc(store.auth.currentUser?.email)}</p><button class="btn ghost" data-action="sign-out">Sign out</button>`
-      : `<p class="note">Demo mode: everything is saved on this phone only. Once Firebase is set up (see the setup guide), both phones share one plan.</p>
-         <button class="btn ghost danger" data-action="reset-demo">Reset demo data</button>`}`;
+    <p class="note">Signed in as ${esc(me?.email)}${store.kind === 'demo' ? ' (demo: saved in this browser only)' : ''}</p>
+    <button class="btn ghost" data-action="sign-out">Sign out</button>`;
+}
+
+function renderFamily() {
+  const emails = S.memberEmails || [];
+  const members = emails.map((e) => ({ email: e, name: S.members?.[keyOf(e)]?.name || e.split('@')[0] }));
+  const pending = Object.values(S.pendingInvites || {}).sort((a, b) => a.at - b.at);
+  return `<p class="sect">Family</p>
+    <div class="card pad">
+      <label class="fl" for="fam-name">Family name</label>
+      <input class="search" id="fam-name" data-action="rename-family" value="${esc(S.name || '')}" autocomplete="off" style="margin:0">
+      <div>${members.map((m) => `<div class="member"><span class="avatar">${esc(m.name.charAt(0).toUpperCase())}</span>
+        <span class="main"><b>${esc(m.name)}</b><span>${esc(m.email)}</span></span>
+        ${m.email === me.email ? '<span class="note" style="padding:0">You</span>' : `<button class="linkbtn danger" data-action="remove-member" data-email="${esc(m.email)}">Remove</button>`}</div>`).join('')}</div>
+    </div>
+    <form class="card pad" data-action="invite">
+      <label class="fl" for="invite-email">Invite someone</label>
+      <div class="addbar" style="margin:0"><input type="email" id="invite-email" name="email" placeholder="Their Gmail address" autocomplete="off" autocapitalize="none" required><button style="background:var(--green)">Invite</button></div>
+      ${pending.map((p) => `<div class="pending"><span>${esc(p.email)} · invited, not joined yet</span><button type="button" class="linkbtn" data-action="cancel-invite" data-email="${esc(p.email)}">Cancel</button></div>`).join('')}
+      <p class="note" style="padding:0">They sign in with Google using that address and join with one tap.</p>
+    </form>
+    <button class="btn ghost danger" data-action="leave-family">Leave this family</button>`;
+}
+
+function renderAdmin() {
+  if (!isAdminUser) return '';
+  const a = adminData;
+  if (!a) return '<p class="sect">Admin · only you can see this</p><div class="card empty">Loading…</div>';
+  const fmt = (t) => t ? new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '';
+  return `<p class="sect">Admin · only you can see this</p>
+    <div class="card pad"><h2>Invite codes for new families</h2>
+      ${a.codes.length ? a.codes.map((c) => `<div class="coderow ${c.usedBy ? 'used' : ''}"><b>${esc(c.code)}</b>
+        <span>${c.usedBy ? `Used by ${esc(c.usedByName || 'a family')}` : 'Not used yet'}</span>
+        ${c.usedBy ? '' : `<button class="linkbtn" data-action="copy-code" data-code="${esc(c.code)}">Copy</button><button class="linkbtn danger" data-action="del-code" data-code="${esc(c.code)}" aria-label="Delete code ${esc(c.code)}">✕</button>`}</div>`).join('') : '<p class="note" style="padding:0">No codes yet.</p>'}
+      <button class="btn secondary" data-action="new-code" style="margin:0">New invite code</button></div>
+    <div class="card pad"><h2>Starter meals</h2>
+      <p class="lead" style="margin:0">New families can start with a copy of your meals and ingredients. They never see your plan or shopping list.</p>
+      <p class="note" style="padding:0">${a.starter ? `Last updated ${fmt(a.starter.updatedAt)} · ${a.starter.mealCount} meals · ${a.starter.ingCount} ingredients` : 'Not shared yet: new families can only start blank.'}</p>
+      <button class="btn primary" data-action="publish-starter" style="margin:0">${a.starter ? 'Update starter set from my meals' : 'Share my meals as the starter set'}</button></div>
+    <div class="card pad"><h2>Family spaces</h2>
+      <p class="lead" style="margin:0">${a.families.map((f) => `${esc(f.name)}${f.id === hid ? ' (you)' : ''} · ${f.count} member${f.count === 1 ? '' : 's'}`).join('<br>')}</p></div>`;
 }
 
 /* ---- Stock check ---- */
@@ -481,9 +773,7 @@ function addIngredient(name, aisle) {
 }
 
 const click = {
-  tab(el) { ui.tab = el.dataset.tab; ls.set('mp.tab', ui.tab); ui.modal = null; render(); scrollTo(0, 0); },
-  seed() { store.seed(false); },
-  'seed-empty'() { store.seed(true); },
+  tab(el) { ui.tab = el.dataset.tab; ls.set('mp.tab', ui.tab); ui.modal = null; render(); scrollTo(0, 0); if (ui.tab === 'meals' && ui.mealsTab === 'settings') loadAdmin(); },
   'plan-week'(el) { ui.planWeek = el.dataset.week; render(); },
   'add-week'() {
     const id = String(Math.max(0, ...weekIds().map(Number)) + 1);
@@ -506,7 +796,7 @@ const click = {
       openConfirm(`Switch to week ${w}?`, 'This clears the current stock check and ticks. Extras you added are kept.', 'Switch week', go, false);
     } else go();
   },
-  'meals-tab'(el) { ui.mealsTab = el.dataset.k; render(); },
+  'meals-tab'(el) { ui.mealsTab = el.dataset.k; render(); if (ui.mealsTab === 'settings') loadAdmin(); },
   'new-meal'() {
     const q = ui.mealSearch.trim();
     const matches = q && mealList().some((m) => m.name.toLowerCase().includes(q.toLowerCase()));
@@ -593,9 +883,71 @@ const click = {
     a.download = `meal-planner-backup-${new Date().toISOString().slice(0, 10)}.json`; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   },
-  'sign-out'() { openConfirm('Sign out?', 'You will need signal to sign back in.', 'Sign out', () => store.signOut(), false); },
-  'reset-demo'() { openConfirm('Reset demo data?', 'Puts the plan back to how it was in your spreadsheet.', 'Reset', () => store.seed(false)); },
+  'sign-out'() { openConfirm('Sign out?', 'You will need signal to sign back in.', 'Sign out', () => click['sign-out-now'](), false); },
   'show-sign-up'() { renderSignIn('', 'up'); },
+  /* -- onboarding -- */
+  async 'onb-create'() {
+    onboarding = { screen: 'create', starter: null }; render();
+    try { onboarding.starter = await store.starterInfo(); } catch { /* blank only */ }
+    if (onboarding?.screen === 'create') { const keep = readCreateForm(); Object.assign(onboarding, keep); render(); }
+  },
+  'onb-welcome'() { onboarding = { screen: 'welcome' }; render(); },
+  async 'check-invite'() {
+    onboarding = { screen: 'welcome', checking: true }; render();
+    try {
+      const inv = await store.getInvite();
+      onboarding = inv ? { screen: 'invited', invite: inv } : { screen: 'welcome', noInvite: true };
+    } catch (e) { onboarding = { screen: 'welcome', noInvite: true }; }
+    render();
+  },
+  async 'join-family'() {
+    onboarding.busy = true; onboarding.error = null; render();
+    try { const name = onboarding.invite.householdName; ui.tab = 'plan'; ui.mealsTab = 'meals'; openFamily(await store.joinFamily(onboarding.invite)); toast(`Welcome to ${name}!`); }
+    catch (e) { onboarding.busy = false; onboarding.error = e.friendly || `Couldn't join: ${e.code || e.message}`; render(); }
+  },
+  'decline-invite'() {
+    openConfirm('Decline this invite?', 'They can always invite you again.', 'Decline', async () => {
+      await store.declineInvite().catch(() => {}); onboarding = { screen: 'welcome' }; render();
+    });
+  },
+  'retry-family'() { resolveFamily(); },
+  async verified() {
+    try { me = await store.reloadUser(); } catch {}
+    if (me?.verified) resolveFamily(); else toast('Not confirmed yet. Check your inbox (and spam).');
+  },
+  async 'resend-verify'() { try { await store.sendVerification(); toast('Email sent'); } catch (e) { toast(`Couldn't send: ${e.code || e.message}`); } },
+  /* -- family settings -- */
+  'remove-member'(el) {
+    const who = el.dataset.email; const name = S.members?.[keyOf(who)]?.name || who;
+    openConfirm(`Remove ${name}?`, 'They will no longer see this family’s meals or shopping list. You can invite them again later.', 'Remove', () => {
+      store.removeMember(who).then(() => toast(`${name} removed`)).catch((e) => toast(`Couldn't remove: ${e.code || e.message}`));
+    });
+  },
+  'leave-family'() {
+    const last = (S.memberEmails || []).length <= 1;
+    openConfirm('Leave this family?', last ? 'You’re the only member, so this family space and everything in it will be deleted.' : 'You’ll stop seeing this family’s meals and shopping list. Someone can invite you back.', last ? 'Leave and delete' : 'Leave', async () => {
+      try { await store.removeMember(me.email); } catch (e) { return toast(`Couldn't leave: ${e.code || e.message}`); }
+      leaveFamilyLocally(); resolveFamily();
+    });
+  },
+  async 'cancel-invite'(el) { try { await store.cancelInvite(el.dataset.email); toast('Invite cancelled'); } catch (e) { toast(`Couldn't cancel: ${e.code || e.message}`); } },
+  /* -- admin -- */
+  async 'new-code'() {
+    try { const code = await store.newCode(); await loadAdmin(); toast(`New code: ${code}`); } catch (e) { toast(`Couldn't make a code: ${e.code || e.message}`); }
+  },
+  async 'copy-code'(el) {
+    const code = el.dataset.code;
+    try { await navigator.clipboard.writeText(code); toast(`${code} copied`); } catch { toast(code); }
+  },
+  'del-code'(el) {
+    openConfirm(`Delete ${el.dataset.code}?`, 'Nobody will be able to use this code.', 'Delete', async () => { await store.deleteCode(el.dataset.code).catch(() => {}); loadAdmin(); });
+  },
+  'publish-starter'() {
+    const n = Object.keys(S.meals).length, i = Object.keys(S.ingredients).length;
+    openConfirm('Update the starter set?', `New families will be able to start with your ${n} meals and ${i} ingredients. Families already set up aren't affected.`, 'Update starter set', async () => {
+      try { await store.publishStarter(S); await loadAdmin(); toast('Starter set updated'); } catch (e) { toast(`Couldn't update: ${e.code || e.message}`); }
+    }, false);
+  },
   'show-sign-in'() { renderSignIn('', 'in'); },
   async google() {
     try { await store.google(); } catch (e) { renderSignIn(friendlyAuth(e)); }
@@ -625,6 +977,7 @@ const change = {
   'add-daily'(el) { if (el.value) update({ [`weeks.${el.dataset.week}.daily.${el.value}`]: true }); },
   'rename-meal'(el) { const v = el.value.trim(); if (v && v !== S.meals[el.dataset.id]?.name) update({ [`meals.${el.dataset.id}.name`]: v }); },
   'rename-ing'(el) { const v = el.value.trim(); if (v && v !== S.ingredients[el.dataset.id]?.name) update({ [`ingredients.${el.dataset.id}.name`]: v }); else el.value = S.ingredients[el.dataset.id]?.name || ''; },
+  'rename-family'(el) { const v = el.value.trim(); if (v && v !== S.name) update({ name: v }); else el.value = S.name || ''; },
   'set-aisle'(el) { update({ [`ingredients.${el.dataset.id}.aisle`]: el.value }); },
   'rename-aisle'(el) {
     const from = el.dataset.old, to = el.value.trim();
@@ -636,7 +989,28 @@ const change = {
   },
 };
 
+function readCreateForm() {
+  const f = document.querySelector('form[data-action=create-family]'); if (!f) return {};
+  return { name: f.name?.value || '', code: f.code?.value || '', start: f.querySelector('input[name=start]:checked')?.value || 'starter' };
+}
 const submit = {
+  async 'create-family'(form) {
+    Object.assign(onboarding, readCreateForm());
+    const name = onboarding.name.trim(); const code = isAdminUser ? '' : onboarding.code.trim().toUpperCase().replace(/\s+/g, '');
+    if (!name) return;
+    onboarding.busy = true; onboarding.error = null; render();
+    try {
+      const id = await store.createFamily({ name, code, starter: !!onboarding.starter && onboarding.start !== 'blank' });
+      ui.tab = 'plan'; ui.mealsTab = 'meals'; openFamily(id); toast(`${name} is ready`);
+    } catch (e) { onboarding.busy = false; onboarding.error = e.friendly || `Couldn't create it: ${e.code || e.message}`; render(); }
+  },
+  async invite(form) {
+    const to = form.email.value.trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return toast('That doesn’t look like an email address');
+    form.email.blur();
+    try { await store.invite(to); const el = document.getElementById('invite-email'); if (el) el.value = ''; toast(`Invite sent to ${to}`); }
+    catch (e) { toast(e.friendly || `Couldn't invite: ${e.code || e.message}`); }
+  },
   'add-meal'(form) {
     const name = form.name.value.trim(); if (!name) return;
     const existing = mealList().find((m) => m.name.toLowerCase() === name.toLowerCase());
@@ -693,6 +1067,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role=checkbox][data-action]')) { e.preventDefault(); click[e.target.dataset.action]?.(e.target, e); }
 });
 document.addEventListener('change', (e) => {
+  if (e.target.name === 'start' && onboarding?.screen === 'create') { Object.assign(onboarding, readCreateForm()); render(); return; }
   const el = e.target; const fn = el.dataset?.action && change[el.dataset.action]; if (fn) fn(el);
 });
 document.addEventListener('submit', (e) => {
@@ -726,16 +1101,63 @@ addEventListener('online', () => S && render());
 addEventListener('offline', () => S && render());
 
 /* ---------------- boot ---------------- */
+async function loadAdmin() {
+  if (!isAdminUser) return;
+  try { adminData = await store.admin(); } catch (e) { console.warn('admin', e); }
+  if (ui.tab === 'meals' && ui.mealsTab === 'settings') render();
+}
+function leaveFamilyLocally() {
+  unsub?.(); unsub = null; store.close();
+  if (me) { try { localStorage.removeItem(`mp.hid:${me.uid}`); } catch {} }
+  hid = null; S = null; ui.modal = null; ui.planWeek = null;
+}
+function openFamily(id) {
+  hid = id; ls.set(`mp.hid:${me.uid}`, id);
+  onboarding = null; store.open(id); startData();
+}
+/** Find this person's family (or invite) and open it. */
+async function resolveFamily() {
+  me = store.me();
+  if (!me) return;
+  if (!me.verified) { onboarding = { screen: 'verify' }; return render(); }
+  onboarding = { screen: 'loading' }; render();
+  isAdminUser = ls.get(`mp.admin:${me.uid}`) === '1';
+  store.isAdmin().then((v) => { isAdminUser = v; ls.set(`mp.admin:${me.uid}`, v ? '1' : '0'); if (v && ui.mealsTab === 'settings') loadAdmin(); render(); }).catch(() => {});
+  try {
+    const id = await store.findFamily();
+    if (id) return openFamily(id);
+    const inv = await store.getInvite();
+    onboarding = inv ? { screen: 'invited', invite: inv } : { screen: 'welcome' };
+  } catch (e) {
+    console.error(e);
+    onboarding = { screen: 'error', msg: e.code || e.message };
+  }
+  render();
+}
 function startData() {
   unsub?.();
-  unsub = store.start((data, m) => { meta = m; S = data ? normalize(data) : null; render(); },
-    (err) => { app.innerHTML = `<div class="card empty"><b>Can't open the plan</b>${esc(err.code === 'permission-denied' ? 'This account isn\'t on the allowed list. Check the email addresses in your Firestore rules.' : err.message)}<button class="btn secondary" data-action="sign-out-now">Sign out</button></div>`; });
+  let ensured = false;
+  unsub = store.start((data, m) => {
+    meta = m;
+    if (!data && !m.fromCache) { leaveFamilyLocally(); return resolveFamily(); }   // family deleted
+    S = data ? normalize(data) : null;
+    // Keep my own name/email on the member list up to date
+    if (S && !m.fromCache && !ensured) {
+      ensured = true;
+      const k = keyOf(me.email);
+      if (!S.members?.[k]?.name) update({ [`members.${k}`]: { name: me.name, email: me.email } });
+    }
+    render();
+  }, (err) => {
+    if (err.code === 'permission-denied') { leaveFamilyLocally(); toast('You’re no longer in that family space'); return resolveFamily(); }
+    app.innerHTML = `<div class="card empty"><b>Can't open the plan</b>${esc(err.message)}<button class="btn secondary" data-action="sign-out-now">Sign out</button></div>`;
+  });
 }
-click['sign-out-now'] = () => store.signOut();
+click['sign-out-now'] = () => { leaveFamilyLocally(); onboarding = null; store.signOut(); };
 
 async function boot() {
   const params = new URLSearchParams(location.search);
-  if (!firebaseConfig || params.has('demo')) { store = demoStore(); startData(); return; }
+  if (!firebaseConfig || params.has('demo')) { store = demoStore(); resolveFamily(); return; }
   try { store = await firebaseStore(); }
   catch (e) {
     console.error(e);
@@ -743,8 +1165,8 @@ async function boot() {
     return;
   }
   store.onAuth((user) => {
-    if (user) startData();
-    else { unsub?.(); unsub = null; S = null; renderSignIn(); }
+    if (user) resolveFamily();
+    else { leaveFamilyLocally(); onboarding = null; me = null; renderSignIn(); }
   });
 }
 

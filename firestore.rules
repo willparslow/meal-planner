@@ -1,11 +1,94 @@
 rules_version = '2';
+
+// Meal Planner: family spaces.
+// Paste into Firebase console → Firestore Database → Rules, with ADMIN_EMAIL and the two
+// LEGACY emails filled in. (The copy in this repo keeps them as placeholders on purpose.)
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Only you two can read or change the meal plan.
-    // Replace these with the two email addresses you'll sign in with.
-    match /households/{household} {
-      allow read, write: if request.auth != null
-        && request.auth.token.email in ['willpar123@gmail.com', 'tcpar309@gmail.com'];
+
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+    function myEmail() { return request.auth.token.email; }
+    function isAdmin() { return signedIn() && myEmail() == 'ADMIN_EMAIL'; }
+    function householdPath(hid) { return /databases/$(database)/documents/households/$(hid); }
+    function isMemberOf(hid) { return signedIn() && myEmail() in get(householdPath(hid)).data.memberEmails; }
+    function codePath(code) { return /databases/$(database)/documents/inviteCodes/$(code); }
+    function invitePath(email) { return /databases/$(database)/documents/invites/$(email); }
+
+    // ---- Family spaces: one document per family ----
+    match /households/{hid} {
+      function members() { return resource.data.get('memberEmails', []); }
+      function isMember() { return signedIn() && myEmail() in members(); }
+
+      // The original plan from before family spaces: lets its two owners in once, to add themselves.
+      function isLegacyOwner() {
+        return signedIn() && hid == 'home'
+          && myEmail() in ['LEGACY_EMAIL_1', 'LEGACY_EMAIL_2'];
+      }
+
+      // Joining: you have an invite for this family and you only add yourself.
+      function isJoining() {
+        return signedIn()
+          && exists(invitePath(myEmail()))
+          && get(invitePath(myEmail())).data.householdId == hid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberEmails', 'members', 'pendingInvites'])
+          && request.resource.data.memberEmails == members().concat([myEmail()]);
+      }
+
+      // Creating: you are the only member, and you either are the admin or use an unused invite code
+      // which is marked as used by this family in the same write.
+      function isCreating() {
+        let code = request.resource.data.get('createdWithCode', '');
+        return signedIn()
+          && request.resource.data.memberEmails == [myEmail()]
+          && (isAdmin()
+              || (code is string && code != ''
+                  && exists(codePath(code))
+                  && get(codePath(code)).data.usedBy == null
+                  && getAfter(codePath(code)).data.usedBy == hid));
+      }
+
+      allow get: if isMember() || isLegacyOwner() || isAdmin();
+      allow list: if isAdmin() || (signedIn() && myEmail() in resource.data.memberEmails);
+      allow create: if isCreating();
+      allow update: if isMember() || isLegacyOwner() || isJoining();
+      allow delete: if isMember();
+    }
+
+    // ---- Email invites: one per invited email address ----
+    match /invites/{inviteEmail} {
+      allow get: if signedIn() && (myEmail() == inviteEmail || isMemberOf(resource.data.householdId));
+      allow create: if signedIn()
+        && inviteEmail == inviteEmail.lower()
+        && isMemberOf(request.resource.data.householdId);
+      allow delete: if signedIn() && (myEmail() == inviteEmail || isMemberOf(resource.data.householdId));
+    }
+
+    // ---- Invite codes for new families (made by the admin, each used once) ----
+    match /inviteCodes/{code} {
+      allow get: if signedIn();
+      allow list, create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        signedIn()
+        && resource.data.usedBy == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy', 'usedByName', 'usedAt'])
+        && request.resource.data.usedBy is string
+        && getAfter(householdPath(request.resource.data.usedBy)).data.createdWithCode == code
+        && getAfter(householdPath(request.resource.data.usedBy)).data.memberEmails == [myEmail()]);
+    }
+
+    // ---- Starter meals new families can copy (published by the admin) ----
+    match /starter/{doc} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---- The app checks this to decide whether to show the Admin section ----
+    match /admin/{doc} {
+      allow read: if isAdmin();
     }
   }
 }

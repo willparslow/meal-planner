@@ -18,7 +18,7 @@ Until step 3 is done, the app runs in **demo mode**: everything works, but it on
 4. **Create the database:** go to *Build → Firestore Database → Create database*.
    - Location: choose **europe-west2 (London)**.
    - Start in **production mode**.
-5. **Lock it down to just you two:** in Firestore, open the **Rules** tab. Paste in the contents of `firestore.rules`, replace the two example emails with your real ones, then click **Publish**.
+5. **Lock it down:** in Firestore, open the **Rules** tab. Paste in the contents of `firestore.rules`, fill in `ADMIN_EMAIL` (and the two `LEGACY_EMAIL`s, or delete that clause), then click **Publish**.
 
 ## 2. Get the app's Firebase config (about 2 min)
 
@@ -51,7 +51,7 @@ These values are safe to put on a public website. What keeps your data private i
 
 1. Open the link on the phone **while you have signal**.
 2. The first time, tap **"First time? Create an account"** and use one of the two emails you put in the rules.
-3. The first person to sign in will see **Import my spreadsheet plan**. Tap it to load your 18 meals, 64 ingredients and the 3-week rotation.
+3. Each family has its own private **family space**. New families need an invite code from the admin (Settings → Admin); partners are invited by email from Settings → Family.
 4. **Add it to the home screen:**
    - **iPhone (Safari):** tap Share → *Add to Home Screen*.
    - **Android (Chrome):** tap ⋮ → *Install app* (or *Add to Home screen*).
