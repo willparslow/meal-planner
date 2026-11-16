@@ -659,7 +659,7 @@ function renderStock() {
     <div class="stat"><div class="need"><b>${items.length - have}</b><span>to buy</span></div><div class="have"><b>${have}</b><span>in the cupboard</span></div></div>
     ${groupByAisle(items).map(([aisle, list]) => `<div class="card"><h3>${esc(aisle)}</h3>
       ${list.map((i) => { const h = !!S.shop.stock[i.id]; return `<button class="row ${h ? 'have' : ''}" data-action="toggle-stock" data-id="${esc(i.id)}" aria-pressed="${h}">
-        <span class="main"><span class="name">${esc(i.name)}</span><span class="sub">${esc(i.sub)}</span></span><span class="pill">${h ? 'Got it' : 'Need'}</span></button>`; }).join('')}
+        <span class="main"><span class="name">${esc(i.name)}</span><span class="sub">${esc(i.sub)}</span></span><span class="pill">${h ? (S.shop.stock[i.id] === 'bought' ? 'Bought' : 'Got it') : 'Need'}</span></button>`; }).join('')}
     </div>`).join('')}
     <button class="btn primary" data-action="tab" data-tab="shop">See shopping list (${toBuy}) →</button>
     ${have ? '<button class="btn ghost" data-action="reset-stock">Reset stock check</button>' : ''}`;
@@ -673,7 +673,7 @@ function renderShop() {
   const visible = ui.hideGot ? items.filter((i) => !S.shop.got[i.id]) : items;
   const names = Object.values(S.ingredients).map((i) => i.name).sort();
   const list = items.length && got === items.length
-    ? `<div class="card done-banner"><b>All done 🎉</b><span class="note">Everything's in the trolley.</span></div>`
+    ? `<div class="card done-banner"><b>All done 🎉</b><span class="note">Everything's in the trolley. Tap “Done shopping” below.</span></div>`
     : groupByAisle(visible).map(([aisle, list]) => {
         const left = list.filter((i) => !S.shop.got[i.id]).length;
         return `<div class="card"><h3>${esc(aisle)} <span class="count">${left ? `${left} left` : 'done'}</span></h3>
@@ -687,7 +687,9 @@ function renderShop() {
     ${items.length ? `<div class="progress"><i style="width:${pct}%"></i></div>
       <div class="progress-label"><span>${got} of ${items.length} in the trolley</span><button data-action="hide-got">${ui.hideGot ? 'Show ticked' : 'Hide ticked'}</button></div>` : ''}
     ${items.length ? list : `<div class="card empty"><b>Nothing to buy</b>Do the stock check, or add extras above.<button class="btn secondary" data-action="tab" data-tab="stock">Go to stock check</button></div>`}
-    ${items.length || Object.keys(S.shop.stock).length ? '<button class="btn secondary" data-action="finish">Finish shop</button>' : ''}`;
+    ${got ? `<button class="btn primary" data-action="shop-done">Done shopping · ${got} bought</button>
+      <p class="note" style="margin:-4px 4px 14px">Ticked items count as in stock, so they won't be on the list next time you shop this week.</p>` : ''}
+    ${items.length || Object.keys(S.shop.stock).length ? '<button class="btn secondary" data-action="finish">Start next week…</button>' : ''}`;
 }
 
 /* ---- Bottom sheets ---- */
@@ -721,10 +723,10 @@ function renderModal() {
       <button class="btn ghost" data-action="close-modal">Cancel</button>`;
   } else if (m.type === 'finish') {
     const weeks = weekIds(); const next = weeks[(weeks.indexOf(S.shop.week) + 1) % weeks.length];
-    body = `<h2>Finish this shop?</h2><p class="lead">This clears the ticks, the stock check and any extras, ready for next time.</p>
+    body = `<h2>Start next week?</h2><p class="lead">This clears the ticks, the stock check, any extras and this week's one-off meal changes, ready for the next week.</p>
       <label class="day" style="border:0;padding:0 0 16px"><span class="note" style="flex:none">Next shop is for</span>
       <select class="pretty" id="next-week">${weeks.map((w) => `<option value="${w}" ${w === next ? 'selected' : ''}>Week ${w}</option>`).join('')}</select></label>
-      <button class="btn primary" data-action="finish-ok">Finish shop</button>
+      <button class="btn primary" data-action="finish-ok">Start next week</button>
       <button class="btn ghost" data-action="close-modal">Not yet</button>`;
   }
   const fresh = renderModal.last !== m; renderModal.last = m;   // animate only when first opened
@@ -870,12 +872,23 @@ const click = {
   'rm-extra'(el, e) { e.stopPropagation(); update({ [`shop.extras.${el.dataset.id}`]: DEL, [`shop.got.${el.dataset.id}`]: DEL }); },
   'hide-got'() { ui.hideGot = !ui.hideGot; ls.set('mp.hideGot', ui.hideGot ? '1' : '0'); render(); },
   finish() { ui.modal = { type: 'finish' }; render(); },
+  // Mid-week shop finished: bought items become "in stock" so the next shop only lists what's still needed
+  'shop-done'() {
+    const ch = {}; let n = 0;
+    for (const id of Object.keys(S.shop.got)) {
+      if (S.shop.extras[id]) ch[`shop.extras.${id}`] = DEL;
+      else if (S.ingredients[id]) ch[`shop.stock.${id}`] = 'bought';
+      ch[`shop.got.${id}`] = DEL; n++;
+    }
+    if (!n) return;
+    update(ch); toast(`${n} item${n === 1 ? '' : 's'} bought · list updated`);
+  },
   'finish-ok'() {
     const next = document.getElementById('next-week').value;
     closeModal();
     const done = S.shop.week;
     update({ shop: { week: next, stock: {}, got: {}, extras: {} }, [`weeks.${done}.once`]: {} });
-    ui.planWeek = next; toast(`Done! Next shop: week ${next}`);
+    ui.planWeek = next; toast(`Now shopping for week ${next}`);
   },
   backup() {
     const blob = new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' });
