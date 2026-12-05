@@ -1,4 +1,9 @@
 :root {
+  --accent: #2f6b4a;
+  --accent-ink: #fff;
+  --accent-soft: #e3efe7;
+  --danger: #d65a35;
+  --ok: #2f6b4a;
   --bg: #f7f3ec;
   --card: #fffdf9;
   --ink: #26251f;
@@ -133,22 +138,21 @@ input.field:focus, select.pretty:focus { outline: none; border-color: var(--gree
 .tabbar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; justify-content: space-around; background: rgba(255, 253, 249, 0.94); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border-top: 1px solid var(--line); padding: 6px 8px calc(6px + var(--safe-b)); z-index: 20; }
 .tabbar button { position: relative; flex: 1; max-width: 120px; display: flex; flex-direction: column; align-items: center; gap: 3px; border: 0; background: none; color: #9a9488; font-size: 11px; font-weight: 600; padding: 4px 0; }
 .tabbar svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.tabbar button.on { color: var(--green); }
-.tabbar .badge { position: absolute; top: 0; left: 50%; margin-left: 8px; background: var(--tomato); color: #fff; font-size: 11px; min-width: 19px; height: 19px; line-height: 19px; padding: 0 5px; border-radius: 99px; }
+.tabbar [aria-current=page] { color: var(--green); }
+.tabbar .pill { width: auto; height: auto; background: none !important; position: relative; }
+.tabbar .badge { position: absolute; top: -4px; left: 50%; right: auto; margin-left: 6px; background: var(--tomato); color: #fff; font-size: 11px; min-width: 19px; height: 19px; line-height: 19px; padding: 0 5px; border-radius: 99px; }
 
 /* Bottom sheet */
-.sheet-back { position: fixed; inset: 0; background: rgba(30, 28, 22, 0.42); z-index: 30; }
-.sheet-back.anim { animation: fade 0.18s; }
-.sheet { position: fixed; left: 0; right: 0; bottom: 0; max-width: 640px; margin: 0 auto; max-height: 92vh; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; background: var(--bg); border-radius: 22px 22px 0 0; padding: 8px 16px calc(20px + var(--safe-b)); z-index: 31; }
-.sheet.tall { top: calc(var(--safe-t) + 10px); max-height: none; }
-.sheet.anim { animation: up 0.22s ease-out; }
-.sheet .grab { width: 40px; height: 5px; background: #d8d0c2; border-radius: 9px; margin: 2px auto 10px; }
-.sheet-head { display: flex; gap: 10px; align-items: center; position: sticky; top: -8px; background: var(--bg); padding: 6px 0 10px; z-index: 2; }
+.sheet-bg { background: rgba(30, 28, 22, 0.42); z-index: 30; }
+.panel { display: block; max-width: 640px; max-height: 92vh; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; background: var(--bg); padding: 18px 16px calc(20px + var(--safe-b)); }
+.panel:has(.sheet-head) { height: calc(100vh - var(--safe-t) - 10px); max-height: none; }   /* the meal editor fills the screen, as before */
+.panel:has(.sheet-head) > .close { display: none; }   /* the meal editor has its own Done button */
+.sheet-head { display: flex; gap: 10px; align-items: center; position: sticky; top: -18px; background: var(--bg); padding: 6px 0 10px; z-index: 2; }
 .sheet-head .title-input { flex: 1; min-width: 0; font-size: 22px; font-weight: 700; border: 0; background: none; padding: 6px 0; border-bottom: 2px solid transparent; }
 .sheet-head .title-input:focus { outline: none; border-bottom-color: var(--green); }
 .sheet-head .done { border: 0; background: var(--green); color: #fff; font-weight: 700; border-radius: 99px; padding: 9px 18px; }
-.sheet h2 { font-size: 21px; margin: 4px 0 8px; }
-.sheet p.lead { color: var(--muted); margin: 0 0 18px; line-height: 1.45; }
+.panel h2 { font-size: 21px; margin: 4px 0 8px; }
+.panel p.lead { color: var(--muted); margin: 0 0 18px; line-height: 1.45; }
 .search { width: 100%; border: 1px solid var(--line); background: var(--card); border-radius: 14px; padding: 12px 14px; font-size: 16px; margin-bottom: 12px; }
 .search:focus { outline: none; border-color: var(--green); }
 .pick .box { flex: none; width: 24px; height: 24px; border-radius: 7px; border: 2px solid #cbc3b4; display: grid; place-items: center; }
@@ -216,3 +220,27 @@ input.field:focus, select.pretty:focus { outline: none; border-color: var(--gree
 .coderow span { flex: 1; font-size: 13px; color: var(--muted); }
 .coderow.used b { color: var(--muted); }
 .btn:disabled { opacity: 0.6; }
+
+/* ---------- Things core/ adds ---------- */
+.view { padding: 0; display: block; }
+.top { background: none; border: 0; padding: 10px 2px 14px; }
+.top .brand { align-items: flex-start; }
+.top .brand h1 { font-size: 28px; line-height: 1.1; letter-spacing: -0.02em; }
+.top .brand p { font-size: 14px; margin-top: 4px; }
+.top .sync { margin-top: 4px; }
+.sync.synced { background: var(--green-soft); color: var(--green); }
+.sync.local { background: #ece6f5; color: #5b4a86; }
+.panel > .btn, .panel form .btn { margin-bottom: 10px; }
+.panel h3 { margin: 14px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.core-settings section { margin-bottom: 18px; display: block; }
+.core-settings .sec { margin: 22px 2px 10px; padding: 0; }
+.core-settings .sec h2 { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.core-settings .card { padding: 0; }
+.core-settings form.card.pad { gap: 10px; }
+.core-settings .btn { margin-bottom: 0; }
+.signin { margin-top: 0; }
+.signin p { margin: 0; }
+.signin .btn { margin-bottom: 0; }
+.signin.left { max-width: 420px; }
+.signin .card h3 { margin: 0; padding: 0; font-size: 18px; color: var(--ink); text-transform: none; letter-spacing: 0; display: block; }
+.signin .card p { text-align: left; }

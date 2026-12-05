@@ -6,7 +6,7 @@ The app comes in two parts:
 - **The app itself**: these files, hosted on GitHub Pages.
 - **Your shared data**: stored in Firebase (Google). It syncs between both phones and keeps a copy on each phone, so it works with no signal.
 
-Until step 3 is done, the app runs in **demo mode**: everything works, but it only saves on one phone.
+Until step 3 is done, the app runs in **local mode**: everything works, but it only saves on one phone. (Add `?local` to the address to try it any time, and `&as=someone@test` in a second tab to pretend to be someone else.)
 
 ---
 
@@ -18,7 +18,7 @@ Until step 3 is done, the app runs in **demo mode**: everything works, but it on
 4. **Create the database:** go to *Build → Firestore Database → Create database*.
    - Location: choose **europe-west2 (London)**.
    - Start in **production mode**.
-5. **Lock it down:** in Firestore, open the **Rules** tab. Paste in the contents of `firestore.rules`, fill in `ADMIN_EMAIL` (and the two `LEGACY_EMAIL`s, or delete that clause), then click **Publish**.
+5. **Lock it down:** in Firestore, open the **Rules** tab. Paste in the contents of `firestore.rules`, fill in `ADMIN_EMAIL` (your email, lower case, keep the quotes), then click **Publish**. Keep the Prep Pal section at the bottom: Prep Pal uses this Firebase project too.
 
 ## 2. Get the app's Firebase config (about 2 min)
 
@@ -51,7 +51,7 @@ These values are safe to put on a public website. What keeps your data private i
 
 1. Open the link on the phone **while you have signal**.
 2. The first time, tap **"First time? Create an account"** and use one of the two emails you put in the rules.
-3. Each family has its own private **family space**. New families need an invite code from the admin (Settings → Admin); partners are invited by email from Settings → Family.
+3. Each family has its own private **family space**. New families need an invite code from the admin (Meals → Settings → Admin); partners are invited by email from Meals → Settings → Your family, then tap **Copy message** and send it to them.
 4. **Add it to the home screen:**
    - **iPhone (Safari):** tap Share → *Add to Home Screen*.
    - **Android (Chrome):** tap ⋮ → *Install app* (or *Add to Home screen*).
@@ -74,3 +74,20 @@ If you (or I) change any app files, upload them to GitHub, and also change `VERS
 
 ### Backups
 *Meals → Aisles & settings → Download a backup* saves everything as a file.
+
+## Notifications (optional, about 20 minutes once)
+
+Meal Planner can notify everyone else when the plan changes or something's added to the shopping list, and send a Sunday 6pm reminder about next week's shop. Each person chooses which they want in Meals → Settings → Notifications.
+
+This needs a small program (a Cloud Function) in Firebase, which needs the pay-as-you-go **Blaze** plan. At family-sized use it stays inside the free allowance; set a budget alert (for example £1) to be sure.
+
+1. In Firebase, upgrade the project to **Blaze** (bottom left of the console) and set a budget alert.
+2. Check the database's location (Firestore Database, shown at the top). If it isn't `europe-west2`, change `REGION` in `functions/config.js` (`eur3` → `europe-west1`, `nam5` → `us-central1`).
+3. **Project settings → Cloud Messaging → Web Push certificates → Generate key pair.** Put the key (it starts with B) into `vapidKey` in `firebase-config.js`, and bump `VERSION` in `sw.js`.
+4. Open [shell.cloud.google.com](https://shell.cloud.google.com) and type:
+   ```
+   git clone https://github.com/willparslow/meal-planner mpd
+   bash mpd/scripts/deploy-push.sh
+   ```
+   If it asks you to sign in, follow the link and paste the code back.
+5. On each phone: Meals → Settings → **Notifications** → **Turn on notifications** (iPhone: from the home-screen app).
