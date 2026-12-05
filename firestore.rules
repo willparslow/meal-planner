@@ -90,5 +90,11 @@ service cloud.firestore {
     match /admin/{doc} {
       allow read: if isAdmin();
     }
+
+    // ---- Prep Pal shares this Firebase project: each person can only read and write their own plan ----
+    // Keep this block whenever these rules are pasted into Firebase, or Prep Pal stops syncing.
+    match /prepPal/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
   }
 }
