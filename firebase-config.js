@@ -21,7 +21,7 @@ export const firebaseConfig = {
 
 // Push notifications: Firebase console → Project settings → Cloud Messaging → Web Push certificates →
 // the "Key pair" (a long string starting with B). Leave as null to keep notifications switched off.
-export const vapidKey = null;
+export const vapidKey = 'BGSPn1zq5Bh6YT7LAS-CQoL7YTJQ_XfpeKaaPn2KuIGOptmjzrQSFx_mvVDcARfQ6byrC43oAik0NXcmZ2zaSkM';
 
 // Firebase library version loaded from Google's CDN (cached for offline use by sw.js).
 // Change it here only: the service worker reads it from this file.
