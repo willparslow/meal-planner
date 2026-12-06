@@ -19,5 +19,10 @@ export const firebaseConfig = {
   appId: "1:521434486255:web:9f98fc2350f3feb55ad21a"
 };
 
-// Firebase library version loaded from Google's CDN (cached for offline use by sw.js)
+// Push notifications: Firebase console → Project settings → Cloud Messaging → Web Push certificates →
+// the "Key pair" (a long string starting with B). Leave as null to keep notifications switched off.
+export const vapidKey = null;
+
+// Firebase library version loaded from Google's CDN (cached for offline use by sw.js).
+// Change it here only: the service worker reads it from this file.
 export const FIREBASE_VERSION = '10.14.1';

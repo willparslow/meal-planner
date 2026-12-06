@@ -1,73 +1,75 @@
 rules_version = '2';
 
-// Meal Planner: family spaces.
-// Paste into Firebase console → Firestore Database → Rules, with ADMIN_EMAIL and the two
-// LEGACY emails filled in. (The copy in this repo keeps them as placeholders on purpose.)
+// Meal Planner: a private space per family (households/{id}). From the app template's rules/shared.rules.
+// Prep Pal shares this Firebase project, so its block at the bottom must stay.
+// Paste the whole file into Firebase console → Firestore Database → Rules, with ADMIN_EMAIL
+// filled in (all lower case, keep the quotes), then Publish. The copy in the repo keeps the
+// placeholder on purpose, because the repo is public.
+//
+// (The template's 'spaces' collection is called 'households' here.)
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // ---- Switches: keep these in step with app.config.js ----
+    // true when APP.joining is 'open' (anyone signed in can start a group, no code needed)
+    function openSignup() { return false; }
 
     function signedIn() {
       return request.auth != null
         && request.auth.token.email != null
         && request.auth.token.email_verified == true;
     }
-    function myEmail() { return request.auth.token.email; }
+    function myEmail() { return request.auth.token.email.lower(); }
     function isAdmin() { return signedIn() && myEmail() == 'ADMIN_EMAIL'; }
-    function householdPath(hid) { return /databases/$(database)/documents/households/$(hid); }
-    function isMemberOf(hid) { return signedIn() && myEmail() in get(householdPath(hid)).data.memberEmails; }
+    function spacePath(id) { return /databases/$(database)/documents/households/$(id); }
+    function isMemberOf(id) { return signedIn() && myEmail() in get(spacePath(id)).data.get('memberEmails', []); }
     function codePath(code) { return /databases/$(database)/documents/inviteCodes/$(code); }
     function invitePath(email) { return /databases/$(database)/documents/invites/$(email); }
 
-    // ---- Family spaces: one document per family ----
-    match /households/{hid} {
+    // ---- The groups: one document each ----
+    match /households/{id} {
       function members() { return resource.data.get('memberEmails', []); }
       function isMember() { return signedIn() && myEmail() in members(); }
 
-      // The original plan from before family spaces: lets its two owners in once, to add themselves.
-      function isLegacyOwner() {
-        return signedIn() && hid == 'home'
-          && myEmail() in ['LEGACY_EMAIL_1', 'LEGACY_EMAIL_2'];
-      }
-
-      // Joining: you have an invite for this family and you only add yourself.
+      // Joining: you have an invite for this group and you only add yourself.
       function isJoining() {
         return signedIn()
           && exists(invitePath(myEmail()))
-          && get(invitePath(myEmail())).data.householdId == hid
+          && get(invitePath(myEmail())).data.spaceId == id
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberEmails', 'members', 'pendingInvites'])
           && request.resource.data.memberEmails == members().concat([myEmail()]);
       }
 
-      // Creating: you are the only member, and you either are the admin or use an unused invite code
-      // which is marked as used by this family in the same write.
+      // Creating: you're the only member, and you're the admin, sign-up is open, or you use an
+      // unused invite code which is marked as used by this group in the same write.
       function isCreating() {
         let code = request.resource.data.get('createdWithCode', '');
         return signedIn()
           && request.resource.data.memberEmails == [myEmail()]
-          && (isAdmin()
+          && (isAdmin() || openSignup()
               || (code is string && code != ''
                   && exists(codePath(code))
                   && get(codePath(code)).data.usedBy == null
-                  && getAfter(codePath(code)).data.usedBy == hid));
+                  && getAfter(codePath(code)).data.usedBy == id));
       }
 
-      allow get: if isMember() || isLegacyOwner() || isAdmin();
+      allow get: if isMember() || isAdmin();
       allow list: if isAdmin() || (signedIn() && myEmail() in resource.data.memberEmails);
       allow create: if isCreating();
-      allow update: if isMember() || isLegacyOwner() || isJoining();
+      allow update: if isMember() || isJoining();
       allow delete: if isMember();
     }
 
     // ---- Email invites: one per invited email address ----
     match /invites/{inviteEmail} {
-      allow get: if signedIn() && (myEmail() == inviteEmail || isMemberOf(resource.data.householdId));
+      allow get: if signedIn() && (myEmail() == inviteEmail || isMemberOf(resource.data.spaceId));
       allow create: if signedIn()
         && inviteEmail == inviteEmail.lower()
-        && isMemberOf(request.resource.data.householdId);
-      allow delete: if signedIn() && (myEmail() == inviteEmail || isMemberOf(resource.data.householdId));
+        && isMemberOf(request.resource.data.spaceId);
+      allow delete: if signedIn() && (myEmail() == inviteEmail || isMemberOf(resource.data.spaceId));
     }
 
-    // ---- Invite codes for new families (made by the admin, each used once) ----
+    // ---- Invite codes for new groups (made by the admin, each used once) ----
     match /inviteCodes/{code} {
       allow get: if signedIn();
       allow list, create, delete: if isAdmin();
@@ -76,11 +78,20 @@ service cloud.firestore {
         && resource.data.usedBy == null
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy', 'usedByName', 'usedAt'])
         && request.resource.data.usedBy is string
-        && getAfter(householdPath(request.resource.data.usedBy)).data.createdWithCode == code
-        && getAfter(householdPath(request.resource.data.usedBy)).data.memberEmails == [myEmail()]);
+        && getAfter(spacePath(request.resource.data.usedBy)).data.createdWithCode == code
+        && getAfter(spacePath(request.resource.data.usedBy)).data.memberEmails == [myEmail()]);
     }
 
-    // ---- Starter meals new families can copy (published by the admin) ----
+    // ---- Push notification addresses: one document per person, only they can read or change it ----
+    // (Harmless if notifications are off. The Cloud Function reads these with admin access.)
+    match /pushTokens/{uid} {
+      allow read, delete: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.email == myEmail()
+        && isMemberOf(request.resource.data.spaceId);
+    }
+
+    // ---- A starter list new spaces can copy (published by the admin; only if the app uses app.starter) ----
     match /starter/{doc} {
       allow read: if signedIn();
       allow write: if isAdmin();
