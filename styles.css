@@ -61,10 +61,14 @@ select.pretty.oneoff { border: 1.5px dashed var(--amber); background-color: #fbf
 .once { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--amber); font-weight: 600; padding: 0 4px; }
 .once button { border: 0; background: none; color: var(--green); font-weight: 700; font-size: 13px; padding: 2px 0; }
 .day .dname { width: 40px; font-weight: 700; color: var(--muted); font-size: 14px; }
+.day .dname small { display: block; font-size: 13px; font-weight: 500; margin-top: 2px; }
 .day.today .dname { color: var(--tomato); }
+.dates { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--muted); }
+.dates span { min-width: 150px; text-align: center; }
+.dates .iconbtn { width: 44px; height: 44px; background: none; font-size: 24px; }
 select.pretty, input.field { flex: 1; min-width: 0; appearance: none; -webkit-appearance: none; background: var(--bg); border: 1px solid transparent; border-radius: 12px; padding: 11px 36px 11px 12px; font-size: 16px; }
 select.pretty { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%2377736a' stroke-width='1.8'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; background-size: 12px; }
-select.pretty.empty { color: var(--muted); }
+select.pretty.empty { color: var(--muted); text-align: left; }
 input.field { padding-right: 12px; }
 input.field:focus, select.pretty:focus { outline: none; border-color: var(--green); background-color: #fff; }
 
@@ -139,7 +143,7 @@ input.field:focus, select.pretty:focus { outline: none; border-color: var(--gree
 .tabbar button { position: relative; flex: 1; max-width: 120px; display: flex; flex-direction: column; align-items: center; gap: 3px; border: 0; background: none; color: #9a9488; font-size: 11px; font-weight: 600; padding: 4px 0; }
 .tabbar svg { width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .tabbar [aria-current=page] { color: var(--green); }
-.tabbar .pill { width: auto; height: auto; background: none !important; position: relative; }
+.tabbar .pill { color: inherit; width: auto; height: auto; background: none !important; position: relative; }
 .tabbar .badge { position: absolute; top: -4px; left: 50%; right: auto; margin-left: 6px; background: var(--tomato); color: #fff; font-size: 11px; min-width: 19px; height: 19px; line-height: 19px; padding: 0 5px; border-radius: 99px; }
 
 /* Bottom sheet */

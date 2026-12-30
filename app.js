@@ -10,7 +10,7 @@
 //    weeks:       { [n]: { days: { Mon: mealId… }, once: { Mon: mealId… }, daily: { [mealId]: true } } }
 //                 once = "just this time" changes, cleared when the week's shop is finished
 //    aisles:      [names in walking order]
-//    shop:        { week, stock: { [ingId]: true|'bought' }, got: { [id]: true }, extras: { [id]: { name, aisle, by } } }
+//    shop:        { week, start: 'YYYY-MM-DD' (the Monday that week begins), stock: { [ingId]: true|'bought' }, got: { [id]: true }, extras: { [id]: { name, aisle, by } } }
 //    lastEdit:    { by, at }  who last changed the plan, so notifications can skip them
 //  plus name, members, memberEmails, pendingInvites (looked after by core/).
 // ------------------------------------------------------------------
@@ -27,7 +27,6 @@ try {
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const FULL_DAY = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' };
-const todayName = () => DAYS[(new Date().getDay() + 6) % 7];
 const tick = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const uniqueId = (base, taken) => { let id = base, n = 2; while (taken && taken[id]) id = `${base}-${n++}`; return id; };
 const byName = (a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
@@ -88,6 +87,29 @@ function weekMealIds(w) {
   return [...DAYS.map((d) => dayMeal(w, d)).filter(Boolean), ...daily].filter((id) => S.meals[id]);
 }
 const weeksUsing = (mealId) => weekIds().filter((w) => weekMealIds(w).includes(mealId));
+/* Real dates for the rotation. shop.start is the Monday of the week being shopped for; the other weeks follow it in order. */
+const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const fromIso = (t) => { const [y, m, d] = t.split('-').map(Number); return new Date(y, m - 1, d); };
+const plusDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const thisMonday = () => { const d = new Date(); return plusDays(d, -((d.getDay() + 6) % 7)); };
+const ordinal = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+const dayMonth = (d) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+/** Monday of the week being shopped for. Not set, or forgotten for over a week: assume it's this week. */
+function shopStart() {
+  const start = S.shop.start && fromIso(S.shop.start);
+  return start && isoDate(start) >= isoDate(plusDays(thisMonday(), -7)) ? start : thisMonday();
+}
+/** Monday of any week in the rotation, the next time it comes round */
+function weekStart(w) {
+  const ids = weekIds();
+  return plusDays(shopStart(), ((ids.indexOf(w) - ids.indexOf(S.shop.week) + ids.length) % ids.length) * 7);
+}
+/** Start date to save when moving on to another week */
+function nextStart() {
+  if (!S.shop.start) return isoDate([1, 2].includes(new Date().getDay()) ? thisMonday() : plusDays(thisMonday(), 7));
+  const next = isoDate(plusDays(fromIso(S.shop.start), 7)), now = isoDate(thisMonday());
+  return next > now ? next : now;
+}
 /** Map ingredientId -> Set of meal names that need it, for a week */
 function neededFor(w) {
   const map = new Map();
@@ -133,6 +155,7 @@ function planView() {
   const opts = (sel) => `<option value="">— Nothing planned —</option>` +
     meals.map((m) => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
   const daily = Object.keys(wk.daily).filter((id) => S.meals[id]);
+  const mon = weekStart(w); const today = isoDate(new Date()); const current = w === S.shop.week;
   return `<div class="seg">
       ${weeks.map((id) => `<button class="${id === w ? 'on' : ''}" data-action="plan-week" data-week="${id}">Week ${id}${id === S.shop.week ? '<span class="dot" title="Current shop"></span>' : ''}</button>`).join('')}
       <button data-action="add-week" aria-label="Add a week">+ Week</button>
@@ -140,10 +163,16 @@ function planView() {
     ${w === S.shop.week
       ? `<button class="btn primary" data-action="tab" data-tab="stock">Do the stock check for week ${w} →</button>`
       : `<button class="btn secondary" data-action="shop-week" data-week="${w}">Shop for week ${w} next</button>`}
+    <div class="dates">
+      ${current ? '<button class="iconbtn" data-action="move-dates" data-by="-7" aria-label="Move dates back a week">‹</button>' : ''}
+      <span>${dayMonth(mon)} to ${dayMonth(plusDays(mon, 6))}</span>
+      ${current ? '<button class="iconbtn" data-action="move-dates" data-by="7" aria-label="Move dates on a week">›</button>' : ''}
+    </div>
     <div class="card">
-      ${DAYS.map((d) => {
+      ${DAYS.map((d, i) => {
+        const date = plusDays(mon, i);
         const once = d in wk.once; const eff = dayMeal(w, d);
-        return `<div class="day ${d === todayName() && w === S.shop.week ? 'today' : ''}"><span class="dname">${d}</span>
+        return `<div class="day ${isoDate(date) === today ? 'today' : ''}"><span class="dname">${d}<small>${ordinal(date.getDate())}</small></span>
         <div class="daysel"><select class="pretty ${eff ? '' : 'empty'} ${once ? 'oneoff' : ''}" data-action="set-day" data-week="${w}" data-day="${d}" aria-label="${FULL_DAY[d]}">${opts(eff)}</select>
         ${once ? `<div class="once"><span>This time only · usually ${esc(mealName(wk.days[d]))}</span><button type="button" data-action="undo-once" data-week="${w}" data-day="${d}">Undo</button></div>` : ''}</div></div>`;
       }).join('')}
@@ -323,6 +352,11 @@ function moveAisle(i, dir) {
 
 const actions = {
   'plan-week'(el) { ui.planWeek = el.dataset.week; render(); },
+  'move-dates'(el) {
+    const to = isoDate(plusDays(shopStart(), Number(el.dataset.by)));
+    if (to < isoDate(plusDays(thisMonday(), -7))) return toast('That week has already gone');
+    update({ 'shop.start': to });
+  },
   'add-week'() {
     const id = String(Math.max(0, ...weekIds().map(Number)) + 1);
     update({ [`weeks.${id}`]: { days: {}, daily: {} } }); ui.planWeek = id; toast(`Week ${id} added`);
@@ -339,7 +373,7 @@ const actions = {
   'shop-week'(el) {
     if (el.dataset.week === S.shop.week) return;
     const w = el.dataset.week;
-    const go = () => { update({ 'shop.week': w, 'shop.stock': {}, 'shop.got': {}, ...stamp() }); ui.planWeek = w; toast(`Shopping for week ${w}`); };
+    const go = () => { update({ 'shop.week': w, 'shop.start': S.shop.start && fromIso(S.shop.start) > new Date() ? S.shop.start : nextStart(), 'shop.stock': {}, 'shop.got': {}, ...stamp() }); ui.planWeek = w; toast(`Shopping for week ${w}`); };
     if (Object.keys(S.shop.stock).length || Object.keys(S.shop.got).length) {
       openConfirm(`Switch to week ${w}?`, 'This clears the current stock check and ticks. Extras you added are kept.', 'Switch week', go, { danger: false });
     } else go();
@@ -431,7 +465,7 @@ const actions = {
     const next = document.getElementById('next-week').value;
     closeSheet();
     const done = S.shop.week;
-    update({ shop: { week: next, stock: {}, got: {}, extras: {} }, [`weeks.${done}.once`]: {}, ...stamp() });
+    update({ shop: { week: next, start: nextStart(), stock: {}, got: {}, extras: {} }, [`weeks.${done}.once`]: {}, ...stamp() });
     ui.planWeek = next; toast(`Now shopping for week ${next}`);
   },
 
