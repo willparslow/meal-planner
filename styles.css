@@ -149,11 +149,15 @@ input.field:focus, select.pretty:focus { outline: none; border-color: var(--gree
 /* Bottom sheet */
 .sheet-bg { background: rgba(30, 28, 22, 0.42); z-index: 30; }
 .panel { display: block; max-width: 640px; max-height: 92vh; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; background: var(--bg); padding: 18px 16px calc(20px + var(--safe-b)); }
-.panel:has(.sheet-head) { height: calc(100vh - var(--safe-t) - 10px); max-height: none; }   /* the meal editor fills the screen, as before */
+/* The heading and Save button stay put while the rest scrolls. No padding at those edges, so every browser agrees where they stick */
+.panel:has(.sheet-head) { height: calc(100vh - var(--safe-t) - 10px); height: calc(100dvh - var(--safe-t) - 10px); max-height: none; padding-top: 0; }   /* the meal editor fills the screen, as before */
 .panel:has(.sheet-head) > .close { display: none; }   /* the meal editor has its own Done button */
-.sheet-head { display: flex; gap: 10px; align-items: center; position: sticky; top: -18px; background: var(--bg); padding: 6px 0 10px; z-index: 2; }
-.sheet-head .title-input { flex: 1; min-width: 0; font-size: 22px; font-weight: 700; border: 0; background: none; padding: 6px 0; border-bottom: 2px solid transparent; }
-.sheet-head .title-input:focus { outline: none; border-bottom-color: var(--green); }
+.sheet-head { display: flex; gap: 10px; align-items: center; position: sticky; top: 0; flex: none; background: var(--bg); padding: 16px 0 10px; z-index: 3; }
+.edit { flex: none; border: 0; background: none; padding: 0; width: 44px; height: 44px; margin: 0 -4px 0 -8px; display: grid; place-items: center; color: var(--green); cursor: pointer; }
+.edit svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.title-input { text-overflow: ellipsis; }
+.title-input { flex: 1; min-width: 0; font-size: 22px; font-weight: 700; border: 0; background: none; padding: 6px 0; border-bottom: 2px solid transparent; }
+.title-input:focus { outline: none; border-bottom-color: var(--green); }
 .sheet-head .done { border: 0; background: var(--green); color: #fff; font-weight: 700; border-radius: 99px; padding: 9px 18px; }
 .panel h2 { font-size: 21px; margin: 4px 0 8px; }
 .panel p.lead { color: var(--muted); margin: 0 0 18px; line-height: 1.45; }
@@ -271,8 +275,13 @@ input.field:focus, select.pretty:focus { outline: none; border-color: var(--gree
 .recnew .line { display: flex; gap: 8px; align-items: center; }
 .recnew .line .sub { flex: 1; }
 .recnew select.pretty { flex: 0 0 128px; }
-.savebar { position: sticky; bottom: calc(-22px - var(--safe-b)); z-index: 2; padding: 10px 0 calc(12px + var(--safe-b)); background: linear-gradient(transparent, var(--bg) 14px); }
+.panel:has(.savebar) { padding-bottom: 0; }
+.savebar { position: sticky; bottom: 0; flex: none; z-index: 2; padding: 10px 0 calc(12px + var(--safe-b)); background: linear-gradient(transparent, var(--bg) 14px); }
 .savebar .btn { margin: 0; }
 .filebtn { position: relative; overflow: hidden; cursor: pointer; }
 .filebtn input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 0; cursor: pointer; }
 .filebtn:focus-within { outline: 2px solid var(--green); outline-offset: 2px; }
+.sheet-head.split { justify-content: space-between; padding-bottom: 6px; }
+.edit.bin { color: var(--tomato); margin: 0 0 0 -10px; }
+.name-row { display: flex; align-items: center; margin-bottom: 4px; }
+.name-row .edit { margin: 0 -8px 0 0; }

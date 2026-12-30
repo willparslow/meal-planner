@@ -29,6 +29,8 @@ try {
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const FULL_DAY = { Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday', Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday' };
+const pencil = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4.5L16.5 4a2 2 0 0 1 3 0l.5.5a2 2 0 0 1 0 3L8.5 19z"/><path d="M14.5 6.5l3 3"/></svg>';
+const bin = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9.5 7V4.5h5V7M6 7l1 13h10l1-13M10 11v5.5M14 11v5.5"/></svg>';
 const tick = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const uniqueId = (base, taken) => { let id = base, n = 2; while (taken && taken[id]) id = `${base}-${n++}`; return id; };
 const byName = (a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
@@ -371,12 +373,12 @@ const sheets = {
   meal(m) {
     const meal = S.meals[m.id]; if (!meal) return '<p>That meal has been deleted.</p>';
     const sel = Object.keys(meal.ings).filter((i) => S.ingredients[i]).map((id) => ({ id, ...S.ingredients[id] })).sort(byName);
-    return `<div class="sheet-head"><input class="title-input" id="meal-name" data-action="rename-meal" data-id="${esc(m.id)}" value="${esc(meal.name)}" aria-label="Meal name"><button class="done" data-action="close-sheet">Done</button></div>
+    return `<div class="sheet-head split"><button type="button" class="edit bin" data-action="del-meal" data-id="${esc(m.id)}" aria-label="Delete this meal">${bin}</button><button class="done" data-action="meal-done">Done</button></div>
+      <div class="name-row"><input class="title-input" id="meal-name" data-action="rename-meal" data-id="${esc(m.id)}" value="${esc(meal.name)}" aria-label="Meal name" autocomplete="off" enterkeyhint="done"><button type="button" class="edit" data-action="edit-name" aria-label="Change the name">${pencil}</button></div>
       ${safeLink(meal.link) ? `<a class="recipe-link" href="${esc(meal.link)}" target="_blank" rel="noopener noreferrer">View recipe <span>${esc(siteOf(meal.link))}</span></a>` : ''}
       <div class="chips" style="padding:0 0 12px">${sel.length ? sel.map((i) => `<button class="chip" data-action="toggle-meal-ing" data-id="${esc(i.id)}">${esc(i.name)} <span class="x">×</span></button>`).join('') : '<span class="note">No ingredients yet. Tick some below.</span>'}</div>
       <input type="search" class="search" id="ing-search" placeholder="Find or add an ingredient" autocomplete="off" value="${esc(ui.search)}">
-      <div id="ing-picker">${pickerHTML(m.id)}</div>
-      <button class="btn ghost danger" data-action="del-meal" data-id="${esc(m.id)}">Delete this meal</button>`;
+      <div id="ing-picker">${pickerHTML(m.id)}</div>`;
   },
   'day-change'(m) {
     const usual = S.weeks[m.w]?.days[m.d] || '';
@@ -411,7 +413,7 @@ const sheets = {
     const allIngs = Object.entries(S.ingredients).map(([id, i]) => ({ id, name: i.name })).sort(byName);
     const line = (r) => `<span class="sub wrap">${esc(r.line)}</span>`;
     const answer = (r, to, label, cls = '') => `<button class="chip ${cls}" data-action="row-to" data-i="${r.i}" data-to="${esc(to)}">${esc(label)}</button>`;
-    return `<div class="sheet-head"><input class="title-input" id="recipe-name" data-action="recipe-name" value="${esc(m.name)}" placeholder="Meal name" aria-label="Meal name" autocomplete="off"><button class="done ghosty" data-action="close-sheet">Cancel</button></div>
+    return `<div class="sheet-head"><input class="title-input" id="recipe-name" data-action="recipe-name" value="${esc(m.name)}" placeholder="Meal name" aria-label="Meal name" autocomplete="off" enterkeyhint="done"><button type="button" class="edit" data-action="edit-name" aria-label="Change the name">${pencil}</button><button class="done ghosty" data-action="close-sheet">Cancel</button></div>
       <p class="note" style="margin:0 0 14px">From ${esc(m.file || siteOf(m.url))}. Check the ingredients, then save.</p>
       ${asking.length ? `<div class="card ask"><h3>Is this one of yours? <span class="count">${asking.length} to answer</span></h3>
         ${asking.map((r) => `<div class="q"><span class="name">${esc(r.name)}</span>${line(r)}<div class="chips">
@@ -553,6 +555,9 @@ const actions = {
     ui.mealSearch = ''; ui.search = '';
     update(ch); closeSheet(); render(); toast(`${esc(m.name)} added`);
   },
+  'edit-name'(el) { const box = el.parentElement.querySelector('.title-input'); box.focus(); box.setSelectionRange(box.value.length, box.value.length); },
+  // iPhones don't always finish with a text box when a button is tapped, so save the name here as well
+  'meal-done'() { const el = document.getElementById('meal-name'); if (el) actions['rename-meal'](el, null, el.value); closeSheet(); render(); },
   'open-meal'(el) { ui.search = ''; openSheet({ type: 'meal', id: el.dataset.id }); },
   'day-once'() {
     const { w, d, to } = ctx.ui.sheet; closeSheet();
@@ -590,8 +595,8 @@ const actions = {
         if (S.weeks[w].daily[id]) ch[`weeks.${w}.daily.${id}`] = DEL;
         for (const [d, mid] of Object.entries(S.weeks[w].once)) if (mid === id) ch[`weeks.${w}.once.${d}`] = DEL;
       }
-      update(ch);
-    });
+      closeSheet(); update(ch); render(); toast(`${esc(name)} deleted`);
+    }, { back: ctx.ui.sheet });   // Cancel goes back to the meal
   },
   'del-ing'(el) {
     const id = el.dataset.id; const ing = S.ingredients[id];
@@ -687,8 +692,14 @@ const actions = {
   },
 };
 
+// Real links inside a sheet (View recipe) should just open; without this the sheet's own tap handling cancels them
+document.addEventListener('click', (e) => { if (e.target.closest?.('a.recipe-link')) e.stopPropagation(); }, true);
+
 // Live search as you type (re-renders just the list, so the keyboard stays open)
 document.addEventListener('input', (e) => {
+  // While checking a recipe, keep names as they're typed
+  if (e.target.id === 'recipe-name' && ctx.ui.sheet?.type === 'recipe') ctx.ui.sheet.name = e.target.value.trim();
+  if (e.target.dataset?.action === 'row-name' && ctx.ui.sheet?.rows && e.target.value.trim()) ctx.ui.sheet.rows[e.target.dataset.i].name = e.target.value.trim();
   if (e.target.id === 'meal-search') {
     ui.mealSearch = e.target.value;
     const box = document.getElementById('meal-list');
