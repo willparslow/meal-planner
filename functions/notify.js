@@ -48,6 +48,12 @@ function notificationsFor(before, after, now = Date.now()) {
     out.push({ type: 'shop', to: 'others', exceptKey: x.by, tag: `extra-${id}`,
       title: `${nameOf(x.by)} added ${x.name} to the shopping list`, body: after.name || 'Meal Planner' });
   }
+  // Household items someone else says are needed
+  for (const [id, h] of Object.entries(after.household || {})) {
+    if (!h.need?.by || before.household?.[id]?.need || now - (h.need.at || 0) > MAX_AGE_MS) continue;
+    out.push({ type: 'shop', to: 'others', exceptKey: h.need.by, tag: `extra-${id}`,
+      title: `${nameOf(h.need.by)} added ${h.name} to the shopping list`, body: after.name || 'Meal Planner' });
+  }
   return out;
 }
 

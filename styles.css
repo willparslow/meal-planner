@@ -322,3 +322,20 @@ input.field:focus, select.pretty:focus { outline: none; border-color: var(--gree
 .core-settings .card.pad .field { background: var(--bg); }
 .panel .ing-row .note { margin: 0; }
 .pill.in { background: #ebe4d7; color: #57534a; }
+
+/* ---- Household ---- */
+.row.home { padding: 0 12px 0 0; gap: 8px; }
+.row.home .plain { flex: 1; min-width: 0; min-height: 56px; padding: 8px 0 8px 16px; }
+.need { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 88px; min-height: 40px; padding: 0 12px; border: 0; border-radius: 99px; background: var(--bg); color: var(--green); font-weight: 700; font-size: 14px; }
+.need svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.row.home.on .need { background: var(--green); color: #fff; }
+.card.due { box-shadow: 0 0 0 1.5px #d9a95c, var(--shadow); }
+.empty b.in { display: inline; font-size: inherit; margin: 0; }
+.panel .hist .note { margin: 0 16px 10px; }
+.past { display: flex; align-items: center; gap: 8px; padding: 0 16px 10px; font-size: 14px; color: var(--muted); }
+.past input.field { min-height: 44px; min-width: 130px; padding: 0 10px; }
+.past .linkbtn { min-width: 44px; }
+.row.home .sub { white-space: normal; overflow: visible; }
+.nb { white-space: nowrap; }
+.tabbar button { min-width: 0; padding-left: 0; padding-right: 0; }
+@media (max-width: 360px) { .tabbar button { font-size: 10px; } .tabbar .pill { padding-left: 0; padding-right: 0; } }

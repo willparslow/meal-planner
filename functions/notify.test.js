@@ -76,3 +76,11 @@ test('the Sunday reminder names the week that starts tomorrow', () => {
   assert.equal(at('2', '2026-12-28').title, 'Week 1 is next');
   assert.equal(at('2', '2027-01-04').title, 'Week 2 is next');
 });
+
+test('a household item marked as needed tells everyone else, once', () => {
+  const a = clone(base); a.household = { 'h-1': { name: 'Toothpaste', bought: {} } };
+  const b = clone(a); b.household['h-1'].need = { by: 'tessa_x_com', at: now };
+  const [x, ...more] = notificationsFor(a, b, now);
+  assert.equal(x.title, 'Tessa added Toothpaste to the shopping list'); assert.equal(x.exceptKey, 'tessa_x_com'); assert.equal(more.length, 0);
+  assert.equal(notificationsFor(b, clone(b), now).length, 0);
+});
