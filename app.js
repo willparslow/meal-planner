@@ -467,8 +467,9 @@ const sheets = {
       <div class="savebar"><button class="btn primary" data-action="save-recipe" ${asking.length ? 'disabled' : ''}>${asking.length ? `${plural(asking.length, 'question')} left to answer` : 'Save meal'}</button></div>`;
   },
   finish() {
+    const left = Object.keys(S.shop.extras).filter((id) => !S.shop.got[id]).length;
     const weeks = weekIds(); const next = weeks[(weeks.indexOf(S.shop.week) + 1) % weeks.length];
-    return `<h2>Start next week?</h2><p class="lead">This clears the stock check, the shopping list, any extras and this week’s one-off meals.</p>
+    return `<h2>Start next week?</h2><p class="lead">This clears the stock check, the ticks and this week’s one-off meals.${left ? ` ${left === 1 ? 'The extra you haven’t bought carries' : `The ${left} extras you haven’t bought carry`} over.` : ''}</p>
       <label class="fl" for="next-week">Next shop is for</label>
       <select class="pretty" id="next-week">${weeks.map((w) => `<option value="${w}" ${w === next ? 'selected' : ''}>Week ${w}</option>`).join('')}</select></label>
       <button class="btn primary" data-action="finish-ok">Start next week</button>
@@ -686,7 +687,7 @@ const actions = {
     const next = document.getElementById('next-week').value;
     closeSheet();
     const done = S.shop.week;
-    update({ shop: { week: next, start: nextStart(), stock: {}, got: {}, extras: {} }, [`weeks.${done}.once`]: {}, ...stamp() });
+    update({ 'shop.week': next, 'shop.start': nextStart(), 'shop.stock': {}, 'shop.got': {}, ...dropBoughtExtras(), [`weeks.${done}.once`]: {}, ...stamp() });
     ui.planWeek = next; toast(`Now shopping for week ${next}`);
   },
 
