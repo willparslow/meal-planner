@@ -10,7 +10,7 @@
 //    weeks:       { [n]: { days: { Mon: mealId… }, once: { Mon: mealId… }, daily: { [mealId]: true } } }
 //                 once = "just this time" changes, cleared when the week's shop is finished
 //    aisles:      [names in walking order]
-//    shop:        { week, start: 'YYYY-MM-DD' (the Monday that week begins), stock: { [ingId]: true|'bought' }, got: { [id]: true }, extras: { [id]: { name, aisle, by } } }
+//    shop:        { week, start: 'YYYY-MM-DD' (the Monday that week begins), stock: { [ingId]: true|'bought' }, got: { [id]: when ticked }, extras: { [id]: { name, aisle, by } } }
 //    lastEdit:    { by, at }  who last changed the plan, so notifications can skip them
 //  plus name, members, memberEmails, pendingInvites (looked after by core/).
 // ------------------------------------------------------------------
@@ -137,6 +137,10 @@ function neededFor(w) {
   }
   return map;
 }
+/** Extras are one-offs. Ticked on an earlier day (got holds when) means bought, even if nobody tapped Done shopping */
+const boughtEarlier = (id) => typeof S.shop.got[id] === 'number' && isoDate(new Date(S.shop.got[id])) < isoDate(new Date());
+/** Changes that remove every ticked extra. Always goes with clearing the ticks, or they'd come back unticked */
+const dropBoughtExtras = () => Object.fromEntries(Object.keys(S.shop.extras).filter((id) => S.shop.got[id]).map((id) => [`shop.extras.${id}`, DEL]));
 function shoppingItems() {
   const items = [];
   for (const [iid, meals] of neededFor(S.shop.week)) {
@@ -144,7 +148,7 @@ function shoppingItems() {
     const i = S.ingredients[iid];
     items.push({ id: iid, name: i.name, aisle: i.aisle || 'Other', sub: [...meals].join(', ') });
   }
-  for (const [xid, x] of Object.entries(S.shop.extras)) items.push({ id: xid, name: x.name, aisle: x.aisle || 'Other', extra: true });
+  for (const [xid, x] of Object.entries(S.shop.extras)) if (!boughtEarlier(xid)) items.push({ id: xid, name: x.name, aisle: x.aisle || 'Other', extra: true });
   return items;
 }
 function groupByAisle(items) {
@@ -509,7 +513,7 @@ const actions = {
       const ch = { [`weeks.${w}`]: DEL };
       if (S.shop.week === w) {
         const ids = weekIds();
-        Object.assign(ch, { 'shop.week': ids[(ids.indexOf(w) + 1) % ids.length], 'shop.stock': {}, 'shop.got': {} });
+        Object.assign(ch, { 'shop.week': ids[(ids.indexOf(w) + 1) % ids.length], 'shop.stock': {}, 'shop.got': {}, ...dropBoughtExtras() });
       }
       ui.planWeek = null; update(ch);
     });
@@ -519,8 +523,8 @@ const actions = {
     const w = el.dataset.week; if (w === S.shop.week) return;
     const start = switchStart(w), mon = fromIso(start);
     const used = Object.keys(S.shop.stock).length || Object.keys(S.shop.got).length;
-    openConfirm(`Shop for week ${w}?`, `It’ll run from ${dayMonth(mon)} to ${dayMonth(plusDays(mon, 6))}.${used ? ' This clears the current stock check and ticks. Extras are kept.' : ''}`, `Shop for week ${w}`, () => {
-      update({ 'shop.week': w, 'shop.start': start, 'shop.stock': {}, 'shop.got': {}, ...stamp() }); ui.planWeek = w; toast(`Shopping for week ${w}`);
+    openConfirm(`Shop for week ${w}?`, `It’ll run from ${dayMonth(mon)} to ${dayMonth(plusDays(mon, 6))}.${used ? ' This clears the current stock check and ticks. Extras you haven’t bought are kept.' : ''}`, `Shop for week ${w}`, () => {
+      update({ 'shop.week': w, 'shop.start': start, 'shop.stock': {}, 'shop.got': {}, ...dropBoughtExtras(), ...stamp() }); ui.planWeek = w; toast(`Shopping for week ${w}`);
     }, { danger: false });
   },
   'meals-tab'(el) { ui.mealsTab = el.dataset.k; render(); scrollTo(0, 0); },
@@ -665,7 +669,7 @@ const actions = {
   'toggle-got'(el) {
     const id = el.dataset.id;
     navigator.vibrate?.(8);
-    update({ [`shop.got.${id}`]: S.shop.got[id] ? DEL : true });
+    update({ [`shop.got.${id}`]: S.shop.got[id] ? DEL : Date.now() });
   },
   'rm-extra'(el) { update({ [`shop.extras.${el.dataset.id}`]: DEL, [`shop.got.${el.dataset.id}`]: DEL }); },
   'hide-got'() { ui.hideGot = !ui.hideGot; ls.set('hideGot', ui.hideGot ? '1' : '0'); render(); },
@@ -673,9 +677,9 @@ const actions = {
   // Mid-week shop finished: bought items become "in stock" so the next shop only lists what's still needed
   'shop-done'() {
     // Only what's on the list now: something ticked and then dropped from the plan isn't counted
-    const ch = { 'shop.got': {} }, bought = shoppingItems().filter((i) => S.shop.got[i.id]);
+    const ch = { 'shop.got': {}, ...dropBoughtExtras() }, bought = shoppingItems().filter((i) => S.shop.got[i.id]);
     if (!bought.length) return;
-    for (const i of bought) ch[i.extra ? `shop.extras.${i.id}` : `shop.stock.${i.id}`] = i.extra ? DEL : 'bought';
+    for (const i of bought) if (!i.extra) ch[`shop.stock.${i.id}`] = 'bought';
     update(ch); toast(`${plural(bought.length, 'item')} bought`); scrollTo(0, 0);
   },
   'finish-ok'() {
