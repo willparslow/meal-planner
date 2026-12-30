@@ -52,3 +52,6 @@ if (cfg.REMINDERS) {
     logger.info(`Reminders: ${delivered} delivered`);
   });
 }
+
+// An app can add functions of its own in extra.js
+if (require('node:fs').existsSync(`${__dirname}/extra.js`)) Object.assign(exports, require('./extra'));

@@ -248,3 +248,28 @@ input.field:focus, select.pretty:focus { outline: none; border-color: var(--gree
 .signin.left { max-width: 420px; }
 .signin .card h3 { margin: 0; padding: 0; font-size: 18px; color: var(--ink); text-transform: none; letter-spacing: 0; display: block; }
 .signin .card p { text-align: left; }
+
+/* ---- Adding a meal from a link ---- */
+.panel p.or { display: flex; align-items: center; gap: 12px; margin: 10px 0; color: var(--muted); font-size: 14px; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.reading { text-align: center; padding: 48px 16px 64px; }
+.sheet-head .done.ghosty { background: none; color: var(--muted); padding: 9px 4px; }
+.recipe-link { display: flex; justify-content: space-between; align-items: center; min-height: 48px; padding: 0 16px; margin-bottom: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; color: var(--green); font-weight: 700; text-decoration: none; }
+.recipe-link span { color: var(--muted); font-weight: 500; font-size: 13px; }
+.card.ask { border-color: var(--amber); }
+.card.ask .q { padding: 12px 16px 4px; border-top: 1px solid var(--line); }
+.card.ask h3 + .q { border-top: 0; }
+.card.ask .q .name { font-size: 17px; font-weight: 600; }
+.card.ask .q .chips { padding: 10px 0 10px; }
+.card.ask .chip { min-height: 40px; padding: 7px 14px; }
+.chip.alt { background: var(--bg); color: var(--ink); border: 1px solid var(--line); }
+.sub.wrap { display: block; font-size: 13px; color: var(--muted); white-space: normal; margin-top: 2px; overflow-wrap: anywhere; }
+.row.rec { cursor: default; }
+.row.rec .link, .recnew .link { flex: none; border: 0; background: none; color: var(--green); font-weight: 700; font-size: 14px; min-height: 44px; padding: 0 4px; }
+.recnew { padding: 10px 16px 2px; border-top: 1px solid var(--line); }
+.card h3 + .recnew { border-top: 0; }
+.recnew .line { display: flex; gap: 8px; align-items: center; }
+.recnew .line .sub { flex: 1; }
+.recnew select.pretty { flex: 0 0 128px; }
+.savebar { position: sticky; bottom: calc(-22px - var(--safe-b)); z-index: 2; padding: 10px 0 calc(12px + var(--safe-b)); background: linear-gradient(transparent, var(--bg) 14px); }
+.savebar .btn { margin: 0; }

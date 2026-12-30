@@ -91,3 +91,13 @@ This needs a small program (a Cloud Function) in Firebase, which needs the pay-a
    ```
    If it asks you to sign in, follow the link and paste the code back.
 5. On each phone: Meals → Settings → **Notifications** → **Turn on notifications** (iPhone: from the home-screen app).
+
+## Adding meals from a recipe link
+
+This uses a second small function, `readRecipe` (`functions/extra.js` and `functions/recipe.js`), deployed by the same script as notifications. In [shell.cloud.google.com](https://shell.cloud.google.com):
+
+```
+cd ~ && rm -rf mpd && git clone https://github.com/willparslow/meal-planner mpd && bash mpd/scripts/deploy-push.sh
+```
+
+Run it again only when something in `functions/` changes. How ingredients are matched lives in `ingredients.js`, which is part of the app, so changes there don't need a deploy. Tests: `node --test tests/*.mjs` and `cd functions && npm test`.

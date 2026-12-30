@@ -3,8 +3,8 @@
 //
 // The one line to change per app: VERSION. Bump it whenever you publish changed files,
 // so phones pick up the update. Add any new files you create to APP_FILES.
-const VERSION = 'meal-planner-v17';
-const APP_FILES = ['./app.js', './styles.css'];
+const VERSION = 'meal-planner-v18';
+const APP_FILES = ['./app.js', './styles.css', './ingredients.js'];
 
 // Shared, identical in every app below this line.
 const CORE_FILES = [

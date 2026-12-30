@@ -5,8 +5,8 @@
 //  This file is just the plan, meals, ingredients, stock check and shopping list.
 //
 //  Data (one document per family, households/{id}):
-//    meals:       { [id]: { name, ings: { [ingredientId]: true } } }
-//    ingredients: { [id]: { name, aisle } }
+//    meals:       { [id]: { name, ings: { [ingredientId]: true }, link? } }   link = the recipe it came from
+//    ingredients: { [id]: { name, aisle, aka?: { [akaKey]: true } } }   aka = names in recipes we've been told mean this
 //    weeks:       { [n]: { days: { Mon: mealId… }, once: { Mon: mealId… }, daily: { [mealId]: true } } }
 //                 once = "just this time" changes, cleared when the week's shop is finished
 //    aisles:      [names in walking order]
@@ -15,7 +15,9 @@
 //  plus name, members, memberEmails, pendingInvites (looked after by core/).
 // ------------------------------------------------------------------
 import { startApp, ctx, update, render, openSheet, closeSheet, refreshSheet, openConfirm, settingsHTML } from './core/framework.js';
-import { DEL, esc, rid, slug, toast, ls } from './core/util.js';
+import { DEL, esc, rid, slug, toast, ls, plural } from './core/util.js';
+import { firebaseConfig, FIREBASE_VERSION } from './firebase-config.js';
+import { namesIn, match, guessAisle, akaKey } from './ingredients.js';
 
 // Keys from before the template: keep the family id, so it opens offline straight away
 try {
@@ -53,7 +55,7 @@ function emptyData() {
 /** The starter set new families can copy: meals, ingredients and aisles only, never the plan or list */
 function starterFrom(d) {
   return {
-    ingredients: d.ingredients || {}, meals: Object.fromEntries(Object.entries(d.meals || {}).map(([id, m]) => [id, { name: m.name, ings: m.ings || {} }])),
+    ingredients: d.ingredients || {}, meals: Object.fromEntries(Object.entries(d.meals || {}).map(([id, m]) => [id, { name: m.name, ings: m.ings || {}, ...(m.link ? { link: m.link } : {}) }])),
     aisles: d.aisles || [],
     mealCount: Object.keys(d.meals || {}).length, ingCount: Object.keys(d.ingredients || {}).length,
   };
@@ -144,6 +146,54 @@ function addIngredient(name, aisle) {
   const id = uniqueId(slug(name), S.ingredients);
   update({ [`ingredients.${id}`]: { name, aisle: aisle || 'Other' } });
   return id;
+}
+
+/* ---------------- adding a meal from a link ----------------
+ * A small Firebase function (functions/extra.js) reads the page, because browsers can't read other websites.
+ * ingredients.js works out what each line is; anything it isn't sure about is a question on the review screen. */
+const PROBLEMS = {
+  'bad-link': 'That doesn’t look like a web address. Copy the link from the recipe’s page and try again.',
+  'not-found': 'That page doesn’t exist any more.',
+  blocked: 'That website doesn’t let apps read its recipes.',
+  'no-recipe': 'I couldn’t find a list of ingredients on that page.',
+  'no-answer': 'That website didn’t answer. Try again in a minute.',
+  'sign-in': 'Please sign out and in again, then try once more.',
+  offline: 'No signal. Reading a recipe needs the internet.',
+  unset: 'Reading recipes isn’t switched on yet.',
+};
+/** The first web address in some pasted text (sharing often adds words around the link) */
+function linkIn(text) {
+  const t = text.trim(); const found = t.match(/https?:\/\/[^\s<>"]+/i)?.[0] || (/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(t) ? `https://${t}` : '');
+  try { return new URL(found).href; } catch { return ''; }
+}
+const safeLink = (u) => (/^https?:\/\//i.test(u || '') ? u : '');
+const siteOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+async function fetchRecipe(url) {
+  if (!navigator.onLine) throw { problem: 'offline' };
+  const headers = { 'Content-Type': 'application/json' };
+  if (ctx.store.kind === 'firebase') {
+    const { getAuth } = await import(`https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-auth.js`);
+    headers.Authorization = `Bearer ${await getAuth().currentUser.getIdToken()}`;
+  }
+  let res, body;
+  try {
+    res = await fetch(`https://europe-west2-${firebaseConfig.projectId}.cloudfunctions.net/readRecipe`, { method: 'POST', headers, body: JSON.stringify({ data: { url } }), signal: AbortSignal.timeout?.(40000) });
+    body = await res.json();
+  } catch { throw { problem: res?.status === 404 ? 'unset' : 'no-answer' }; }
+  if (body.error) throw { problem: PROBLEMS[body.error.message] ? body.error.message : 'no-answer' };
+  if (!body.result?.ingredients?.length) throw { problem: 'no-recipe', name: body.result?.name };
+  return body.result;
+}
+/** Recipe lines -> rows for the review screen. to = an ingredient id, 'new', 'skip', or null (still to be answered) */
+function recipeRows(lines) {
+  const rows = [];
+  for (const line of lines) for (const name of namesIn(line)) {
+    const m = match(name, S.ingredients);
+    const twin = rows.find((r) => akaKey(r.name) === akaKey(name) || (m.sure && r.to === m.sure));
+    if (twin) { twin.line += ` · ${line}`; continue; }
+    rows.push({ name, from: name, line, options: m.ask || [], to: m.sure || (m.ask ? null : 'new'), aisle: guessAisle(name, aisleOrder(), line) });
+  }
+  return rows;
 }
 
 /* ---------------- screens ---------------- */
@@ -312,6 +362,7 @@ const sheets = {
     const meal = S.meals[m.id]; if (!meal) return '<p>That meal has been deleted.</p>';
     const sel = Object.keys(meal.ings).filter((i) => S.ingredients[i]).map((id) => ({ id, ...S.ingredients[id] })).sort(byName);
     return `<div class="sheet-head"><input class="title-input" id="meal-name" data-action="rename-meal" data-id="${esc(m.id)}" value="${esc(meal.name)}" aria-label="Meal name"><button class="done" data-action="close-sheet">Done</button></div>
+      ${safeLink(meal.link) ? `<a class="recipe-link" href="${esc(meal.link)}" target="_blank" rel="noopener noreferrer">View recipe <span>${esc(siteOf(meal.link))}</span></a>` : ''}
       <div class="chips" style="padding:0 0 12px">${sel.length ? sel.map((i) => `<button class="chip" data-action="toggle-meal-ing" data-id="${esc(i.id)}">${esc(i.name)} <span class="x">×</span></button>`).join('') : '<span class="note">No ingredients yet. Tick some below.</span>'}</div>
       <input type="search" class="search" id="ing-search" placeholder="Find or add an ingredient" autocomplete="off" value="${esc(ui.search)}">
       <div id="ing-picker">${pickerHTML(m.id)}</div>
@@ -329,8 +380,40 @@ const sheets = {
   'new-meal'(m) {
     return `<form data-action="add-meal"><h2>New meal</h2>
       <input class="search" id="new-meal-name" name="name" placeholder="Meal name, e.g. Lasagne" autocomplete="off" value="${esc(m.name || '')}" enterkeyhint="done">
-      <button class="btn primary">Create and add ingredients</button>
-      <button type="button" class="btn ghost" data-action="close-sheet">Cancel</button></form>`;
+      <button class="btn primary">Create and add ingredients</button></form>
+      <p class="or"><span>or</span></p>
+      <form data-action="read-link"><h2>Add from a recipe link</h2>
+      <input class="search" id="recipe-url" name="url" type="text" inputmode="url" placeholder="Paste the link here" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
+      <button class="btn secondary">Read the recipe</button></form>`;
+  },
+  recipe(m) {
+    if (m.state === 'reading') return `<div class="reading" role="status"><div class="spinner"></div><h2>Reading the recipe…</h2><p class="note">${esc(siteOf(m.url))}</p></div>`;
+    if (m.state === 'problem') {
+      return `<h2>Couldn’t read that one</h2><p class="lead">${PROBLEMS[m.problem]}</p>
+        <button class="btn primary" data-action="retry-link">Try again</button>
+        ${m.problem === 'bad-link' ? '' : '<button class="btn secondary" data-action="link-only">Save the link and add ingredients myself</button>'}`;
+    }
+    const at = (test) => m.rows.map((r, i) => ({ ...r, i })).filter(test);
+    const asking = at((r) => r.to === null), known = at((r) => S.ingredients[r.to]), fresh = at((r) => r.to === 'new'), out = at((r) => r.to === 'skip');
+    const allIngs = Object.entries(S.ingredients).map(([id, i]) => ({ id, name: i.name })).sort(byName);
+    const line = (r) => `<span class="sub wrap">${esc(r.line)}</span>`;
+    const answer = (r, to, label, cls = '') => `<button class="chip ${cls}" data-action="row-to" data-i="${r.i}" data-to="${esc(to)}">${esc(label)}</button>`;
+    return `<div class="sheet-head"><input class="title-input" id="recipe-name" data-action="recipe-name" value="${esc(m.name)}" placeholder="Meal name" aria-label="Meal name" autocomplete="off"><button class="done ghosty" data-action="close-sheet">Cancel</button></div>
+      <p class="note" style="margin:0 0 14px">From ${esc(siteOf(m.url))}. Check the ingredients, then save.</p>
+      ${asking.length ? `<div class="card ask"><h3>Is this one of yours? <span class="count">${asking.length} to answer</span></h3>
+        ${asking.map((r) => `<div class="q"><span class="name">${esc(r.name)}</span>${line(r)}<div class="chips">
+          ${r.options.filter((id) => S.ingredients[id]).map((id) => answer(r, id, S.ingredients[id].name)).join('')}
+          <span class="chip add">Another of mine…<select data-action="row-pick" data-i="${r.i}" aria-label="Choose which ingredient ${esc(r.name)} is"><option value="">Choose</option>${allIngs.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select></span>
+          ${answer(r, 'new', 'No, it’s new', 'alt')}${answer(r, 'skip', 'Leave it out', 'alt')}</div></div>`).join('')}</div>` : ''}
+      ${known.length ? `<div class="card"><h3>Already on your list <span class="count">${known.length}</span></h3>
+        ${known.map((r) => `<div class="row rec"><span class="main"><span class="name">${esc(S.ingredients[r.to].name)}</span>${line(r)}</span><button class="link" data-action="row-ask" data-i="${r.i}" aria-label="Change ${esc(S.ingredients[r.to].name)}">Change</button></div>`).join('')}</div>` : ''}
+      ${fresh.length ? `<div class="card"><h3>New to your list <span class="count">${fresh.length}</span></h3>
+        ${fresh.map((r) => `<div class="recnew"><div class="line"><input class="field" id="rec-name-${r.i}" data-action="row-name" data-i="${r.i}" value="${esc(r.name)}" aria-label="Ingredient name" autocomplete="off">
+          ${aisleSelect(`rec-aisle-${r.i}`, r.aisle, 'row-aisle', `data-i="${r.i}" aria-label="Aisle for ${esc(r.name)}"`)}</div>
+          <div class="line">${line(r)}<button class="link" data-action="row-ask" data-i="${r.i}" aria-label="Change ${esc(r.name)}">Change</button></div></div>`).join('')}</div>` : ''}
+      ${out.length ? `<div class="card"><h3>Left out <span class="count">${out.length}</span></h3>
+        ${out.map((r) => `<div class="row rec"><span class="main"><span class="name">${esc(r.name)}</span></span><button class="link" data-action="row-ask" data-i="${r.i}" aria-label="Put ${esc(r.name)} back">Put back</button></div>`).join('')}</div>` : ''}
+      <div class="savebar"><button class="btn primary" data-action="save-recipe" ${asking.length ? 'disabled' : ''}>${asking.length ? `${plural(asking.length, 'question')} left to answer` : 'Save meal'}</button></div>`;
   },
   finish() {
     const weeks = weekIds(); const next = weeks[(weeks.indexOf(S.shop.week) + 1) % weeks.length];
@@ -385,6 +468,65 @@ const actions = {
     openSheet({ type: 'new-meal', name: matches ? '' : q.charAt(0).toUpperCase() + q.slice(1) });
     const input = document.getElementById('new-meal-name');   // focus inside the tap so the iPhone keyboard opens
     input?.focus(); input?.setSelectionRange(input.value.length, input.value.length);
+  },
+  /* from a recipe link */
+  async 'read-link'(form, ev, f) {
+    const url = linkIn(f.url);
+    const sheet = { type: 'recipe', url, typed: f.url, state: url ? 'reading' : 'problem', problem: 'bad-link' };
+    if (!f.url.trim()) return;
+    document.activeElement?.blur();
+    openSheet(sheet);
+    if (!url) return;
+    try {
+      const r = await fetchRecipe(url);
+      const rows = recipeRows(r.ingredients);
+      Object.assign(sheet, rows.length ? { state: 'review', name: r.name.replace(/\s+recipe$/i, ''), rows } : { state: 'problem', problem: 'no-recipe', name: r.name });
+    } catch (e) {
+      if (!e.problem) console.error(e);
+      Object.assign(sheet, { state: 'problem', problem: e.problem || 'no-answer', name: e.name && e.problem ? e.name : '' });
+    }
+    if (ctx.ui.sheet === sheet) refreshSheet();   // unless it's been closed meanwhile
+  },
+  'retry-link'() { const t = ctx.ui.sheet.typed; openSheet({ type: 'new-meal' }); document.getElementById('recipe-url').value = t; },
+  'link-only'() {
+    const { url, name } = ctx.ui.sheet; const title = (name || `Recipe from ${siteOf(url)}`).replace(/\s+recipe$/i, '');
+    const id = uniqueId(slug(title), S.meals);
+    ui.mealSearch = ''; ui.search = '';
+    update({ [`meals.${id}`]: { name: title, ings: {}, link: url } });
+    openSheet({ type: 'meal', id });
+  },
+  'recipe-name'(el, ev, v) { ctx.ui.sheet.name = v.trim(); },
+  'row-to'(el) { const r = ctx.ui.sheet.rows[el.dataset.i]; r.to = el.dataset.to; r.told = true; refreshSheet(); },
+  'row-pick'(el, ev, id) { if (!id) return; const r = ctx.ui.sheet.rows[el.dataset.i]; r.to = id; r.told = true; refreshSheet(); },
+  'row-ask'(el) {
+    const r = ctx.ui.sheet.rows[el.dataset.i];
+    if (S.ingredients[r.to] && !r.options.includes(r.to)) r.options.unshift(r.to);
+    r.to = null; refreshSheet();
+    document.querySelector('#sheet .panel').scrollTop = 0;   // the questions are at the top
+  },
+  'row-name'(el, ev, v) { const r = ctx.ui.sheet.rows[el.dataset.i]; if (v.trim()) r.name = v.trim(); else el.value = r.name; },
+  'row-aisle'(el, ev, v) { ctx.ui.sheet.rows[el.dataset.i].aisle = v; },
+  'save-recipe'() {
+    const m = ctx.ui.sheet;
+    if (!m.name) { document.getElementById('recipe-name').focus(); return toast('Give the meal a name first'); }
+    if (mealList().some((x) => x.name.toLowerCase() === m.name.toLowerCase())) { document.getElementById('recipe-name').focus(); return toast('You already have a meal called that. Change the name to save this one.', 4000); }
+    const ch = {}, ings = {}, made = {};
+    for (const r of m.rows) {
+      if (r.to === 'skip') continue;
+      if (r.to !== 'new' && !S.ingredients[r.to]) return refreshSheet();   // deleted on the other phone meanwhile
+      let id = r.to; const aka = akaKey(r.from);
+      for (const [other, i] of Object.entries(S.ingredients)) if (other !== id && i.aka?.[aka]) ch[`ingredients.${other}.aka.${aka}`] = DEL;   // they've changed their mind
+      if (id === 'new') {
+        const same = Object.entries({ ...S.ingredients, ...made }).find(([, i]) => i.name.toLowerCase() === r.name.toLowerCase());
+        id = same ? same[0] : uniqueId(slug(r.name), { ...S.ingredients, ...made });
+        if (!same) { made[id] = { name: r.name, aisle: r.aisle, ...(akaKey(r.name) !== aka ? { aka: { [aka]: true } } : {}) }; ch[`ingredients.${id}`] = made[id]; }
+      } else if (r.told) ch[`ingredients.${id}.aka.${aka}`] = true;   // remember the answer
+      ings[id] = true;
+    }
+    const mid = uniqueId(slug(m.name), S.meals);
+    ch[`meals.${mid}`] = { name: m.name, ings, link: m.url };
+    ui.mealSearch = ''; ui.search = '';
+    update(ch); closeSheet(); render(); toast(`${esc(m.name)} added`);
   },
   'open-meal'(el) { ui.search = ''; openSheet({ type: 'meal', id: el.dataset.id }); },
   'day-once'() {
