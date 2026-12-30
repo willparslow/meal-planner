@@ -159,6 +159,10 @@ const PROBLEMS = {
   'no-answer': 'That website didn’t answer. Try again in a minute.',
   'sign-in': 'Please sign out and in again, then try once more.',
   offline: 'No signal. Reading a recipe needs the internet.',
+  'pdf-none': 'I couldn’t find a list of ingredients in that PDF.',
+  'pdf-scan': 'That PDF is a picture of the page, so there’s no text to read. Printing the recipe to PDF from its web page should work.',
+  'pdf-bad': 'That file wouldn’t open. Check it’s a PDF without a password.',
+  'pdf-load': 'The PDF reader didn’t load. Check you have signal and try again.',
   unset: 'Reading recipes isn’t switched on yet.',
 };
 /** The first web address in some pasted text (sharing often adds words around the link) */
@@ -183,6 +187,12 @@ async function fetchRecipe(url) {
   if (body.error) throw { problem: PROBLEMS[body.error.message] ? body.error.message : 'no-answer' };
   if (!body.result?.ingredients?.length) throw { problem: 'no-recipe', name: body.result?.name };
   return body.result;
+}
+const pdfButton = (label, cls) => `<label class="btn ${cls} filebtn">${label}<input type="file" accept="application/pdf,.pdf" data-action="read-pdf"></label>`;
+/** Shows the review screen, or what went wrong, in an open recipe sheet */
+function showRecipe(sheet, r, problem) {
+  const rows = recipeRows(r.ingredients);
+  Object.assign(sheet, rows.length ? { state: 'review', name: r.name.replace(/\s+recipe$/i, ''), rows } : { state: 'problem', problem, name: r.name });
 }
 /** Recipe lines -> rows for the review screen. to = an ingredient id, 'new', 'skip', or null (still to be answered) */
 function recipeRows(lines) {
@@ -384,14 +394,17 @@ const sheets = {
       <p class="or"><span>or</span></p>
       <form data-action="read-link"><h2>Add from a recipe link</h2>
       <input class="search" id="recipe-url" name="url" type="text" inputmode="url" placeholder="Paste the link here" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
-      <button class="btn secondary">Read the recipe</button></form>`;
+      <button class="btn secondary">Read the recipe</button></form>
+      <p class="or"><span>or</span></p>
+      ${pdfButton('Choose a recipe PDF', 'secondary')}
+      <p class="note">For sites that won’t let the app read their link: print the recipe, save it as a PDF, then choose it here.</p>`;
   },
   recipe(m) {
-    if (m.state === 'reading') return `<div class="reading" role="status"><div class="spinner"></div><h2>Reading the recipe…</h2><p class="note">${esc(siteOf(m.url))}</p></div>`;
+    if (m.state === 'reading') return `<div class="reading" role="status"><div class="spinner"></div><h2>Reading the recipe…</h2><p class="note">${esc(m.file || siteOf(m.url))}</p></div>`;
     if (m.state === 'problem') {
       return `<h2>Couldn’t read that one</h2><p class="lead">${PROBLEMS[m.problem]}</p>
-        <button class="btn primary" data-action="retry-link">Try again</button>
-        ${m.problem === 'bad-link' ? '' : '<button class="btn secondary" data-action="link-only">Save the link and add ingredients myself</button>'}`;
+        ${m.file ? pdfButton('Choose another PDF', 'primary') : `${pdfButton('Use a PDF of it instead', 'primary')}<button class="btn secondary" data-action="retry-link">Try the link again</button>`}
+        ${!m.url ? '' : '<button class="btn secondary" data-action="link-only">Save the link and add ingredients myself</button>'}`;
     }
     const at = (test) => m.rows.map((r, i) => ({ ...r, i })).filter(test);
     const asking = at((r) => r.to === null), known = at((r) => S.ingredients[r.to]), fresh = at((r) => r.to === 'new'), out = at((r) => r.to === 'skip');
@@ -399,7 +412,7 @@ const sheets = {
     const line = (r) => `<span class="sub wrap">${esc(r.line)}</span>`;
     const answer = (r, to, label, cls = '') => `<button class="chip ${cls}" data-action="row-to" data-i="${r.i}" data-to="${esc(to)}">${esc(label)}</button>`;
     return `<div class="sheet-head"><input class="title-input" id="recipe-name" data-action="recipe-name" value="${esc(m.name)}" placeholder="Meal name" aria-label="Meal name" autocomplete="off"><button class="done ghosty" data-action="close-sheet">Cancel</button></div>
-      <p class="note" style="margin:0 0 14px">From ${esc(siteOf(m.url))}. Check the ingredients, then save.</p>
+      <p class="note" style="margin:0 0 14px">From ${esc(m.file || siteOf(m.url))}. Check the ingredients, then save.</p>
       ${asking.length ? `<div class="card ask"><h3>Is this one of yours? <span class="count">${asking.length} to answer</span></h3>
         ${asking.map((r) => `<div class="q"><span class="name">${esc(r.name)}</span>${line(r)}<div class="chips">
           ${r.options.filter((id) => S.ingredients[id]).map((id) => answer(r, id, S.ingredients[id].name)).join('')}
@@ -479,13 +492,25 @@ const actions = {
     if (!url) return;
     try {
       const r = await fetchRecipe(url);
-      const rows = recipeRows(r.ingredients);
-      Object.assign(sheet, rows.length ? { state: 'review', name: r.name.replace(/\s+recipe$/i, ''), rows } : { state: 'problem', problem: 'no-recipe', name: r.name });
+      showRecipe(sheet, r, 'no-recipe');
     } catch (e) {
       if (!e.problem) console.error(e);
       Object.assign(sheet, { state: 'problem', problem: e.problem || 'no-answer', name: e.name && e.problem ? e.name : '' });
     }
     if (ctx.ui.sheet === sheet) refreshSheet();   // unless it's been closed meanwhile
+  },
+  async 'read-pdf'(el) {
+    const file = el.files?.[0]; if (!file) return;
+    const before = ctx.ui.sheet;   // a link that couldn't be read is kept, so the meal still has View recipe
+    const sheet = { type: 'recipe', state: 'reading', file: file.name || 'your PDF', url: before?.type === 'recipe' ? before.url : linkIn(document.getElementById('recipe-url')?.value || ''), typed: before?.typed || '' };
+    openSheet(sheet);
+    let reader;
+    try { reader = await import('./recipe-pdf.js'); await reader.loadReader(); } catch (e) { console.error(e); Object.assign(sheet, { state: 'problem', problem: 'pdf-load' }); }
+    if (sheet.state === 'reading') {
+      try { const r = await reader.readPdf(file); showRecipe(sheet, r, r.scanned ? 'pdf-scan' : 'pdf-none'); }
+      catch (e) { console.error(e); Object.assign(sheet, { state: 'problem', problem: 'pdf-bad' }); }
+    }
+    if (ctx.ui.sheet === sheet) refreshSheet();
   },
   'retry-link'() { const t = ctx.ui.sheet.typed; openSheet({ type: 'new-meal' }); document.getElementById('recipe-url').value = t; },
   'link-only'() {
@@ -524,7 +549,7 @@ const actions = {
       ings[id] = true;
     }
     const mid = uniqueId(slug(m.name), S.meals);
-    ch[`meals.${mid}`] = { name: m.name, ings, link: m.url };
+    ch[`meals.${mid}`] = { name: m.name, ings, ...(m.url ? { link: m.url } : {}) };
     ui.mealSearch = ''; ui.search = '';
     update(ch); closeSheet(); render(); toast(`${esc(m.name)} added`);
   },

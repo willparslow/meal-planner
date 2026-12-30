@@ -103,3 +103,5 @@ cd ~ && rm -rf mpd && git clone https://github.com/willparslow/meal-planner mpd 
 If that asks for a sign-in code, or stops on permissions, use `bash ~/mpd/scripts/deploy-from-phone.sh` instead. It uses Cloud Shell's own sign-in, so it works from a phone.
 
 Run it again only when something in `functions/` changes. How ingredients are matched lives in `ingredients.js`, which is part of the app, so changes there don't need a deploy. Tests: `node --test tests/*.mjs` and `cd functions && npm test`.
+
+For sites that block the link reader, a recipe saved as a PDF can be chosen instead. `recipe-pdf.js` reads it on the phone with Mozilla's PDF.js (`vendor/pdfjs`, version 4.10.38, Apache licence), so nothing is uploaded and no deploy is needed.
