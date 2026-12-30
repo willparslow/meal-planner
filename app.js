@@ -15,7 +15,7 @@
 //  plus name, members, memberEmails, pendingInvites (looked after by core/).
 // ------------------------------------------------------------------
 import { startApp, ctx, update, render, openSheet, closeSheet, refreshSheet, openConfirm, settingsHTML } from './core/framework.js';
-import { DEL, esc, rid, slug, toast, ls, plural } from './core/util.js';
+import { DEL, esc, rid, slug, toast, ls, plural, cap } from './core/util.js';
 import { firebaseConfig, FIREBASE_VERSION } from './firebase-config.js';
 import { namesIn, match, guessAisle, akaKey } from './ingredients.js';
 
@@ -41,6 +41,7 @@ const ui = {
   mealsTab: 'meals',
   search: '',        // ingredient search inside a meal
   mealSearch: '',
+  ingSearch: '',     // on the Ingredients screen
   hideGot: ls.get('hideGot') === '1',
 };
 /** Who changed the plan, for "Tessa changed Wednesday" notifications */
@@ -90,7 +91,9 @@ function weekMealIds(w) {
   const daily = Object.keys(wk.daily).sort((a, b) => (S.meals[a]?.name || '').localeCompare(S.meals[b]?.name || ''));
   return [...DAYS.map((d) => dayMeal(w, d)).filter(Boolean), ...daily].filter((id) => S.meals[id]);
 }
-const weeksUsing = (mealId) => weekIds().filter((w) => weekMealIds(w).includes(mealId));
+/** The weeks a meal is regularly in (ignoring "just this time" changes) */
+const weeksUsing = (mealId) => weekIds().filter((w) => S.weeks[w].daily[mealId] || Object.values(S.weeks[w].days).includes(mealId));
+const mealsWith = (ingId) => mealList().filter((m) => m.ings[ingId]);
 /* Real dates for the rotation. shop.start is the Monday of the week being shopped for; the other weeks follow it in order. */
 const isoDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const fromIso = (t) => { const [y, m, d] = t.split('-').map(Number); return new Date(y, m - 1, d); };
@@ -107,6 +110,14 @@ function shopStart() {
 function weekStart(w) {
   const ids = weekIds();
   return plusDays(shopStart(), ((ids.indexOf(w) - ids.indexOf(S.shop.week) + ids.length) % ids.length) * 7);
+}
+const weekRange = (w) => { const m = weekStart(w); return `${dayMonth(m)} to ${dayMonth(plusDays(m, 6))}`; };
+/** Start date when choosing a different week to shop for */
+function switchStart(w) {
+  if (!S.shop.start || fromIso(S.shop.start) <= new Date()) return nextStart();
+  // Already moved on to a week that hasn't begun. Going back to the one before it goes back a week too
+  const ids = weekIds(), before = ids[(ids.indexOf(S.shop.week) - 1 + ids.length) % ids.length];
+  return w === before ? isoDate(plusDays(fromIso(S.shop.start), -7)) : S.shop.start;
 }
 /** Start date to save when moving on to another week */
 function nextStart() {
@@ -209,55 +220,45 @@ function recipeRows(lines) {
 }
 
 /* ---------------- screens ---------------- */
+const segHTML = (buttons, cls = '') => `<div class="seg ${cls}">${buttons}</div>`;
 function planView() {
   const weeks = weekIds();
   const w = weeks.includes(ui.planWeek) ? ui.planWeek : (ui.planWeek = S.shop.week);
-  const wk = S.weeks[w];
-  const meals = mealList();
-  const opts = (sel) => `<option value="">— Nothing planned —</option>` +
-    meals.map((m) => `<option value="${esc(m.id)}" ${m.id === sel ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
-  const daily = Object.keys(wk.daily).filter((id) => S.meals[id]);
-  const mon = weekStart(w); const today = isoDate(new Date()); const current = w === S.shop.week;
-  return `<div class="seg">
-      ${weeks.map((id) => `<button class="${id === w ? 'on' : ''}" data-action="plan-week" data-week="${id}">Week ${id}${id === S.shop.week ? '<span class="dot" title="Current shop"></span>' : ''}</button>`).join('')}
-      <button data-action="add-week" aria-label="Add a week">+ Week</button>
-    </div>
-    ${w === S.shop.week
-      ? `<button class="btn primary" data-action="tab" data-tab="stock">Do the stock check for week ${w} →</button>`
+  const wk = S.weeks[w], mon = weekStart(w), today = isoDate(new Date()), current = w === S.shop.week;
+  const daily = Object.keys(wk.daily).filter((id) => S.meals[id]).sort((a, b) => byName(S.meals[a], S.meals[b]));
+  return `${segHTML(`${weeks.map((id) => `<button class="${id === w ? 'on' : ''}" data-action="plan-week" data-week="${id}" aria-pressed="${id === w}">Week ${id}${id === S.shop.week ? '<span class="dot"></span><span class="sr">, shopping for this one</span>' : ''}</button>`).join('')}<button class="plus" data-action="add-week" aria-label="Add a week">+</button>`, 'fit')}
+    ${current
+      ? '<button class="btn primary" data-action="tab" data-tab="stock">Do the stock check</button>'
       : `<button class="btn secondary" data-action="shop-week" data-week="${w}">Shop for week ${w} next</button>`}
-    <div class="dates">
-      ${current ? '<button class="iconbtn" data-action="move-dates" data-by="-7" aria-label="Move dates back a week">‹</button>' : ''}
-      <span>${dayMonth(mon)} to ${dayMonth(plusDays(mon, 6))}</span>
-      ${current ? '<button class="iconbtn" data-action="move-dates" data-by="7" aria-label="Move dates on a week">›</button>' : ''}
-    </div>
-    <div class="card">
+    <div class="dates"><span>${weekRange(w)}</span>${current ? '<button class="linkbtn" data-action="dates">Change dates</button>' : ''}</div>
+    <div class="card plan">
       ${DAYS.map((d, i) => {
-        const date = plusDays(mon, i);
-        const once = d in wk.once; const eff = dayMeal(w, d);
-        return `<div class="day ${isoDate(date) === today ? 'today' : ''}"><span class="dname">${d}<small>${ordinal(date.getDate())}</small></span>
-        <div class="daysel"><select class="pretty ${eff ? '' : 'empty'} ${once ? 'oneoff' : ''}" data-action="set-day" data-week="${w}" data-day="${d}" aria-label="${FULL_DAY[d]}">${opts(eff)}</select>
-        ${once ? `<div class="once"><span>This time only · usually ${esc(mealName(wk.days[d]))}</span><button type="button" data-action="undo-once" data-week="${w}" data-day="${d}">Undo</button></div>` : ''}</div></div>`;
+        const date = plusDays(mon, i), once = d in wk.once, id = dayMeal(w, d), meal = S.meals[id];
+        return `<div class="day ${isoDate(date) === today ? 'today' : ''} ${once ? 'oneoff' : ''}">
+          <button class="daybtn" data-action="open-day" data-week="${w}" data-day="${d}" aria-label="${FULL_DAY[d]} ${ordinal(date.getDate())}: ${esc(mealName(id))}. Change">
+            <span class="dname">${d}<small>${ordinal(date.getDate())}</small></span>
+            <span class="main"><span class="name ${meal ? '' : 'none'}">${meal ? esc(meal.name) : 'Nothing planned'}</span>${once ? `<span class="sub">Just this time · usually ${esc(mealName(wk.days[d]))}</span>` : ''}</span>
+            ${once ? '' : '<span class="chev">›</span>'}</button>
+          ${once ? `<button class="linkbtn" data-action="undo-once" data-week="${w}" data-day="${d}" aria-label="Undo the change to ${FULL_DAY[d]}">Undo</button>` : ''}</div>`;
       }).join('')}
+      <div class="day every"><span class="dname">Every<small>day</small></span>
+        <div class="chips">${daily.map((id) => `<button class="chip" data-action="rm-daily" data-week="${w}" data-id="${esc(id)}" aria-label="Remove ${esc(S.meals[id].name)} from every day">${esc(S.meals[id].name)} <span class="x">×</span></button>`).join('')}
+        <button class="chip add" data-action="open-day" data-week="${w}">+ Add</button></div></div>
     </div>
-    <div class="card">
-      <h3>Every day this week</h3>
-      <div class="chips">
-        ${daily.map((id) => `<button class="chip" data-action="rm-daily" data-week="${w}" data-id="${esc(id)}">${esc(S.meals[id].name)} <span class="x">×</span></button>`).join('')}
-        <span class="chip add">+ Add<select data-action="add-daily" data-week="${w}" aria-label="Add an every-day meal"><option value="">Add</option>${meals.filter((m) => !wk.daily[m.id]).map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('')}</select></span>
-      </div>
-    </div>
-    ${weeks.length > 1 ? `<button class="btn ghost danger" data-action="del-week" data-week="${w}">Delete week ${w}</button>` : ''}`;
+    ${weeks.length > 1 ? `<button class="btn ghost danger small" data-action="del-week" data-week="${w}">Delete week ${w}</button>` : ''}`;
 }
 
 function mealsView() {
   const tabs = [['meals', 'Meals'], ['ings', 'Ingredients'], ['settings', 'Settings']];
-  const seg = `<div class="seg">${tabs.map(([k, l]) => `<button class="${ui.mealsTab === k ? 'on' : ''}" data-action="meals-tab" data-k="${k}">${l}</button>`).join('')}</div>`;
+  const seg = segHTML(tabs.map(([k, l]) => `<button class="${ui.mealsTab === k ? 'on' : ''}" data-action="meals-tab" data-k="${k}" aria-pressed="${ui.mealsTab === k}">${l}</button>`).join(''), 'fit');
   if (ui.mealsTab === 'ings') return seg + ingredientsView();
-  if (ui.mealsTab === 'settings') return seg + aislesView() + `<div class="core-settings">${settingsHTML()}</div>`;
+  if (ui.mealsTab === 'settings') {
+    return `${seg}<div class="core-settings"><section><div class="sec"><h2>Your shop</h2></div><div class="card"><button class="row" data-action="aisles"><span class="main">Aisles<small>${esc(aisleOrder().join(', '))}</small></span><span class="chev">›</span></button></div></section>${settingsHTML()}</div>`;
+  }
   return `${seg}
     <div class="addbar">
       <input type="search" id="meal-search" placeholder="Search meals or ingredients" autocomplete="off" value="${esc(ui.mealSearch)}">
-      <button type="button" data-action="new-meal" style="background:var(--green)">+ New</button>
+      <button type="button" data-action="new-meal">+ New</button>
     </div>
     <div id="meal-list">${mealListHTML()}</div>`;
 }
@@ -283,51 +284,34 @@ function mealListHTML() {
 const aisleSelect = (id, sel, action, extra = '') => `<select class="pretty" id="${id}" ${action ? `data-action="${action}"` : ''} ${extra}>${aisleOrder().map((a) => `<option ${a === sel ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>`;
 
 function ingredientsView() {
-  const items = Object.entries(S.ingredients).map(([id, i]) => ({ id, name: i.name, aisle: i.aisle || 'Other' }));
-  return `<form class="card formcard" data-action="add-ing">
-      <div class="line"><input class="field" id="new-ing" name="name" placeholder="New ingredient" autocomplete="off"></div>
-      <div class="line">${aisleSelect('new-ing-aisle', 'Other', '', 'name="aisle"')}<button class="btn primary" style="width:auto;margin:0">Add</button></div>
-    </form>
-    ${groupByAisle(items).map(([aisle, list]) => `<div class="card"><h3>${esc(aisle)} <span class="count">${list.length}</span></h3>
-      ${list.map((i) => `<div class="ing-row"><input class="field" id="ing-name-${esc(i.id)}" data-action="rename-ing" data-id="${esc(i.id)}" value="${esc(i.name)}" aria-label="Name">
-        ${aisleSelect(`ing-aisle-${esc(i.id)}`, i.aisle, 'set-aisle', `data-id="${esc(i.id)}" aria-label="Aisle"`)}
-        <button class="iconbtn" data-action="del-ing" data-id="${esc(i.id)}" aria-label="Delete ${esc(i.name)}">✕</button></div>`).join('')}
-    </div>`).join('')}`;
-}
-
-/** Aisles, then core's Settings (family, invites, notifications, admin, backup, sign out) */
-function aislesView() {
-  const order = aisleOrder();
-  const used = (a) => Object.values(S.ingredients).filter((i) => (i.aisle || 'Other') === a).length;
-  return `<p class="sect">Aisles</p><div class="card"><h3>Aisle order</h3>
-      ${order.map((a, idx) => `<div class="ing-row"><input class="field" id="aisle-${idx}" data-action="rename-aisle" data-old="${esc(a)}" value="${esc(a)}" aria-label="Aisle name">
-        <span class="note">${used(a)}</span>
-        <button class="iconbtn" data-action="aisle-up" data-i="${idx}" ${idx === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
-        <button class="iconbtn" data-action="aisle-down" data-i="${idx}" ${idx === order.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>
-        <button class="iconbtn" data-action="del-aisle" data-i="${idx}" ${used(a) ? 'disabled' : ''} aria-label="Delete aisle">✕</button></div>`).join('')}
+  return `<div class="addbar">
+      <input type="search" id="ings-search" placeholder="Search ingredients" autocomplete="off" value="${esc(ui.ingSearch)}">
+      <button type="button" data-action="new-ing">+ New</button>
     </div>
-    <form class="addbar" data-action="add-aisle"><input id="new-aisle" name="name" placeholder="New aisle (e.g. Frozen)" autocomplete="off"><button>Add</button></form>
-    <p class="note" style="margin-bottom:16px">Put aisles in the order you walk round the shop. The shopping list follows this order. An aisle can only be deleted once no ingredients use it.</p>`;
+    <div id="ings-list">${ingListHTML()}</div>`;
+}
+function ingListHTML() {
+  const q = ui.ingSearch.trim().toLowerCase();
+  const items = Object.entries(S.ingredients).map(([id, i]) => ({ id, name: i.name, aisle: i.aisle || 'Other' })).filter((i) => !q || i.name.toLowerCase().includes(q));
+  if (!items.length) return `<div class="card empty">${q ? `<b>No ingredients match “${esc(ui.ingSearch.trim())}”</b><button class="btn secondary" data-action="new-ing">Add “${esc(cap(ui.ingSearch.trim()))}”</button>` : 'No ingredients yet. They’ll appear here as you add meals.'}</div>`;
+  return groupByAisle(items).map(([aisle, list]) => `<div class="card"><h3>${esc(aisle)} <span class="count">${list.length}</span></h3>
+    ${list.map((i) => { const n = mealsWith(i.id).length; return `<button class="row slim" data-action="open-ing" data-id="${esc(i.id)}"><span class="main"><span class="name">${esc(i.name)}</span></span><span class="aside">${n ? plural(n, 'meal') : 'not used'}</span><span class="chev">›</span></button>`; }).join('')}
+  </div>`).join('');
 }
 
 function stockView() {
   const w = S.shop.week;
-  const need = neededFor(w);
-  const items = [...need].map(([id, meals]) => ({ id, name: S.ingredients[id].name, aisle: S.ingredients[id].aisle || 'Other', sub: [...meals].join(', ') }));
-  const have = items.filter((i) => S.shop.stock[i.id]).length;
-  const toBuy = shoppingItems().length;
-  const weekSel = `<div class="seg">${weekIds().map((id) => `<button class="${id === w ? 'on' : ''}" data-action="shop-week" data-week="${id}">Week ${id}</button>`).join('')}</div>`;
+  const items = [...neededFor(w)].map(([id, meals]) => ({ id, name: S.ingredients[id].name, aisle: S.ingredients[id].aisle || 'Other', sub: [...meals].join(', ') }));
   if (!items.length) {
-    return weekSel + `<div class="card empty"><b>Nothing planned for week ${w}</b>Add some meals to the plan first.<button class="btn primary" data-action="tab" data-tab="plan">Go to the plan</button></div>`;
+    return `<div class="card empty"><b>Nothing to check for week ${w}</b>Add some meals to the plan first.<button class="btn primary" data-action="tab" data-tab="plan">Go to the plan</button></div>`;
   }
-  return `${weekSel}
-    <div class="stat"><div class="need"><b>${items.length - have}</b><span>to buy</span></div><div class="have"><b>${have}</b><span>in the cupboard</span></div></div>
+  const have = items.filter((i) => S.shop.stock[i.id]).length;
+  return `<div class="tally"><span><b>${items.length - have}</b> to buy</span><span><b class="ok">${have}</b> in stock</span>${have ? '<button class="linkbtn" data-action="reset-stock">Start again</button>' : ''}</div>
     ${groupByAisle(items).map(([aisle, list]) => `<div class="card"><h3>${esc(aisle)}</h3>
-      ${list.map((i) => { const h = !!S.shop.stock[i.id]; return `<button class="row ${h ? 'have' : ''}" data-action="toggle-stock" data-id="${esc(i.id)}" aria-pressed="${h}">
-        <span class="main"><span class="name">${esc(i.name)}</span><span class="sub">${esc(i.sub)}</span></span><span class="pill">${h ? (S.shop.stock[i.id] === 'bought' ? 'Bought' : 'Got it') : 'Need'}</span></button>`; }).join('')}
+      ${list.map((i) => { const h = S.shop.stock[i.id], t = !h && S.shop.got[i.id]; return `<button class="row ${h ? 'have' : ''}" data-action="toggle-stock" data-id="${esc(i.id)}" aria-pressed="${!!h}">
+        <span class="main"><span class="name">${esc(i.name)}</span><span class="sub">${esc(i.sub)}</span></span><span class="pill ${t ? 'in' : ''}">${h ? (h === 'bought' ? 'Bought' : 'Got it') : t ? 'In trolley' : 'Need'}</span></button>`; }).join('')}
     </div>`).join('')}
-    <button class="btn primary" data-action="tab" data-tab="shop">See shopping list (${toBuy}) →</button>
-    ${have ? '<button class="btn ghost" data-action="reset-stock">Reset stock check</button>' : ''}`;
+    <button class="btn primary" data-action="tab" data-tab="shop">See the shopping list</button>`;
 }
 
 function shopView() {
@@ -336,23 +320,24 @@ function shopView() {
   const pct = items.length ? Math.round((got / items.length) * 100) : 0;
   const visible = ui.hideGot ? items.filter((i) => !S.shop.got[i.id]) : items;
   const names = Object.values(S.ingredients).map((i) => i.name).sort();
-  const list = items.length && got === items.length
-    ? `<div class="card done-banner"><b>All done 🎉</b><span class="note">Everything's in the trolley. Tap “Done shopping” below.</span></div>`
-    : groupByAisle(visible).map(([aisle, list]) => {
-        const left = list.filter((i) => !S.shop.got[i.id]).length;
-        return `<div class="card"><h3>${esc(aisle)} <span class="count">${left ? `${left} left` : 'done'}</span></h3>
-        ${list.map((i) => { const g = !!S.shop.got[i.id]; return `<div class="row item ${g ? 'got' : ''}" data-action="toggle-got" data-id="${esc(i.id)}" role="checkbox" aria-checked="${g}" tabindex="0">
-          <span class="tick">${tick}</span><span class="main"><span class="name">${esc(i.name)}${i.extra ? '<span class="extra-tag">extra</span>' : ''}</span>${i.sub ? `<span class="sub">${esc(i.sub)}</span>` : ''}</span>
-          ${i.extra ? `<button class="rm" data-action="rm-extra" data-id="${esc(i.id)}" aria-label="Remove ${esc(i.name)}">×</button>` : ''}</div>`; }).join('')}
-      </div>`; }).join('');
+  const all = items.length > 0 && got === items.length;
+  const list = groupByAisle(visible).map(([aisle, list]) => {
+    const left = list.filter((i) => !S.shop.got[i.id]).length;
+    return `<div class="card"><h3>${esc(aisle)} <span class="count">${left ? `${left} left` : 'done'}</span></h3>
+      ${list.map((i) => { const g = !!S.shop.got[i.id]; return `<div class="row item ${g ? 'got' : ''}" data-action="toggle-got" data-id="${esc(i.id)}" role="checkbox" aria-checked="${g}" aria-label="${esc(i.name)}" tabindex="0">
+        <span class="tick">${tick}</span><span class="main"><span class="name">${esc(i.name)}</span>${i.sub || i.extra ? `<span class="sub">${i.extra ? 'Extra' : esc(i.sub)}</span>` : ''}</span>
+        ${i.extra ? `<button class="rm" data-action="rm-extra" data-id="${esc(i.id)}" aria-label="Remove ${esc(i.name)}">×</button>` : ''}</div>`; }).join('')}
+    </div>`; }).join('');
+  const done = got ? `<button class="btn primary" data-action="shop-done">Done shopping</button>
+      <p class="note">Marks the ${got === 1 ? 'ticked item' : `${got} ticked items`} as bought, so ${got === 1 ? 'it' : 'they'} won’t be on your next list this week.</p>` : '';
   return `<form class="addbar" data-action="add-extra"><input id="new-extra" name="name" list="ing-names" placeholder="Add something else…" autocomplete="off" enterkeyhint="done"><button>Add</button></form>
     <datalist id="ing-names">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
-    ${items.length ? `<div class="progress"><i style="width:${pct}%"></i></div>
-      <div class="progress-label"><span>${got} of ${items.length} in the trolley</span><button data-action="hide-got">${ui.hideGot ? 'Show ticked' : 'Hide ticked'}</button></div>` : ''}
-    ${items.length ? list : `<div class="card empty"><b>Nothing to buy</b>Do the stock check, or add extras above.<button class="btn secondary" data-action="tab" data-tab="stock">Go to stock check</button></div>`}
-    ${got ? `<button class="btn primary" data-action="shop-done">Done shopping · ${got} bought</button>
-      <p class="note" style="margin:-4px 4px 14px">Ticked items count as in stock, so they won't be on the list next time you shop this week.</p>` : ''}
-    ${items.length || Object.keys(S.shop.stock).length ? '<button class="btn secondary" data-action="finish">Start next week…</button>' : ''}`;
+    ${items.length ? `<div class="trolley"><div class="progress-label"><span><b>${got}</b> of ${items.length} in the trolley</span>${got ? `<button class="linkbtn" data-action="hide-got">${ui.hideGot ? 'Show ticked' : 'Hide ticked'}</button>` : ''}</div>
+      <div class="progress"><i style="width:${pct}%"></i></div></div>` : ''}
+    ${all ? `<div class="card done-banner"><b>That’s everything</b>${done}</div>` : ''}
+    ${items.length ? list : `<div class="card empty"><b>Nothing to buy</b>${neededFor(S.shop.week).size ? 'You’ve got everything for this week. Add any extras above.' : 'Add meals to the plan, or extras above.'}</div>`}
+    ${all ? '' : done}
+    <button class="btn ${got ? 'ghost' : 'secondary'}" data-action="finish">Start next week…</button>`;
 }
 
 /* ---------------- sheets ---------------- */
@@ -369,6 +354,17 @@ function pickerHTML(mealId) {
   </div>`).join('') + add;
 }
 
+function dayListHTML(m) {
+  const q = (m.q || '').trim(), wk = S.weeks[m.w]; if (!wk) return '';
+  const now = m.d ? dayMeal(m.w, m.d) : null;
+  const rows = mealList().filter((x) => (m.d || !wk.daily[x.id]) && x.name.toLowerCase().includes(q.toLowerCase()));
+  const row = (id, name, sub, on) => `<button class="row slim pick ${on ? 'on' : ''}" data-action="pick-meal" data-to="${esc(id)}" aria-pressed="${on}"><span class="main"><span class="name ${id ? '' : 'none'}">${esc(name)}</span></span>${sub ? `<span class="aside">${esc(sub)}</span>` : ''}${on ? `<span class="box">${tick}</span>` : ''}</button>`;
+  const list = rows.map((x) => row(x.id, x.name, m.d ? DAYS.filter((d) => d !== m.d && dayMeal(m.w, d) === x.id).join(', ') : '', x.id === now));
+  if (m.d && !q) list.unshift(row('', 'Nothing planned', '', !S.meals[now]));
+  const exact = mealList().some((x) => x.name.toLowerCase() === q.toLowerCase());
+  return `${list.length ? `<div class="card">${list.join('')}</div>` : ''}${q && !exact ? `<button class="btn secondary" data-action="pick-new">Add “${esc(cap(q))}” as a new meal</button>` : ''}`;
+}
+
 const sheets = {
   meal(m) {
     const meal = S.meals[m.id]; if (!meal) return '<p>That meal has been deleted.</p>';
@@ -380,13 +376,49 @@ const sheets = {
       <input type="search" class="search" id="ing-search" placeholder="Find or add an ingredient" autocomplete="off" value="${esc(ui.search)}">
       <div id="ing-picker">${pickerHTML(m.id)}</div>`;
   },
+  /** Choose a meal for a day, or (no m.d) one to have every day */
+  day(m) {
+    const id = m.d && dayMeal(m.w, m.d), meal = S.meals[id];
+    const date = m.d && plusDays(weekStart(m.w), DAYS.indexOf(m.d));
+    return `<div class="sheet-head"><h2>${m.d ? `${FULL_DAY[m.d]} ${ordinal(date.getDate())}` : 'Every day'}</h2><button class="done ghosty" data-action="close-sheet">Close</button></div>
+      ${meal ? `<div class="card now"><span class="main"><small>Planned</small><b>${esc(meal.name)}</b></span>${safeLink(meal.link) ? `<a class="recipe-link plainlink" href="${esc(meal.link)}" target="_blank" rel="noopener noreferrer">Recipe</a>` : ''}<button class="linkbtn" data-action="open-meal" data-id="${esc(id)}">Ingredients</button></div>` : ''}
+      <input type="search" class="search" id="day-search" data-draft="q" placeholder="${meal ? 'Change to…' : 'Search meals'}" aria-label="Search meals" autocomplete="off" value="${esc(m.q || '')}">
+      <div id="day-list">${dayListHTML(m)}</div>`;
+  },
+  dates() {
+    const now = isoDate(shopStart());
+    return `<h2>When does week ${esc(S.shop.week)} start?</h2><p class="lead">The other weeks follow on from it.</p>
+      <div class="card">${[-7, 0, 7].map((n) => { const d = plusDays(thisMonday(), n), on = isoDate(d) === now; return `<button class="row pick ${on ? 'on' : ''}" data-action="set-start" data-to="${isoDate(d)}" aria-pressed="${on}"><span class="box">${tick}</span><span class="main"><span class="name">Monday ${dayMonth(d)}</span><span class="sub">${n < 0 ? 'Last week' : n ? 'Next week' : 'This week'}</span></span></button>`; }).join('')}</div>`;
+  },
+  /** Add an ingredient, or change one (m.id) */
+  ing(m) {
+    const used = m.id ? mealsWith(m.id).map((x) => x.name) : [];
+    if (m.id && !S.ingredients[m.id]) return '<p>That ingredient has been deleted.</p>';
+    return `<form data-action="save-ing"><h2>${m.id ? 'Ingredient' : 'New ingredient'}</h2>
+      <label class="fl" for="ing-name">Name</label><input class="search" id="ing-name" name="name" data-draft="name" value="${esc(m.name)}" autocomplete="off" enterkeyhint="done" required>
+      <label class="fl" for="ing-aisle">Aisle</label>${aisleSelect('ing-aisle', m.aisle, '', 'name="aisle" data-draft="aisle"')}
+      ${m.id ? `<p class="note">${used.length ? `Used in ${esc(used.join(', '))}.` : 'Not used in any meals.'}</p>` : ''}
+      <button class="btn primary">${m.id ? 'Save' : 'Add ingredient'}</button></form>
+      ${m.id ? `<button class="btn ghost danger" data-action="del-ing" data-id="${esc(m.id)}">Delete</button>` : ''}`;
+  },
+  aisles() {
+    const order = aisleOrder(), used = (a) => Object.values(S.ingredients).filter((i) => (i.aisle || 'Other') === a).length;
+    return `<div class="sheet-head"><h2>Aisles</h2><button class="done" data-action="close-sheet">Done</button></div>
+      <p class="lead">Put them in the order you walk round the shop. Your lists follow it.</p>
+      <div class="card">${order.map((a, i) => `<div class="ing-row"><input class="field" id="aisle-${i}" data-action="rename-aisle" data-old="${esc(a)}" value="${esc(a)}" aria-label="Aisle name" autocomplete="off">
+        ${used(a) ? `<span class="note">${used(a)}</span>` : `<button class="iconbtn" data-action="del-aisle" data-i="${i}" aria-label="Delete ${esc(a)}">✕</button>`}
+        <button class="iconbtn" data-action="aisle-up" data-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move ${esc(a)} up">↑</button>
+        <button class="iconbtn" data-action="aisle-down" data-i="${i}" ${i === order.length - 1 ? 'disabled' : ''} aria-label="Move ${esc(a)} down">↓</button></div>`).join('')}</div>
+      <form class="addbar" data-action="add-aisle"><input id="new-aisle" name="name" data-draft="name" value="${esc(ctx.ui.sheet.name || '')}" placeholder="New aisle, e.g. Frozen" autocomplete="off"><button>Add</button></form>
+      <p class="note">You can delete an aisle once nothing is in it.</p>`;
+  },
   'day-change'(m) {
     const usual = S.weeks[m.w]?.days[m.d] || '';
     return `<h2>${FULL_DAY[m.d]}, week ${esc(m.w)}</h2>
-      <p class="lead">${esc(mealName(dayMeal(m.w, m.d)))} → <b style="color:var(--ink)">${esc(mealName(m.to))}</b></p>
+      <p class="lead">Change ${esc(mealName(dayMeal(m.w, m.d)))} to <b>${esc(mealName(m.to))}</b>?</p>
       <button class="btn primary" data-action="day-once">Just this time</button>
-      <p class="note" style="margin:-4px 4px 14px">Goes back to ${esc(mealName(usual))} after you finish the week ${esc(m.w)} shop.</p>
       <button class="btn secondary" data-action="day-always">Every time week ${esc(m.w)} comes round</button>
+      <p class="note">“Just this time” goes back to ${esc(mealName(usual))} when you start the next week.</p>
       <button class="btn ghost" data-action="close-sheet">Cancel</button>`;
   },
   'new-meal'(m) {
@@ -432,8 +464,8 @@ const sheets = {
   },
   finish() {
     const weeks = weekIds(); const next = weeks[(weeks.indexOf(S.shop.week) + 1) % weeks.length];
-    return `<h2>Start next week?</h2><p class="lead">This clears the ticks, the stock check, any extras and this week's one-off meal changes, ready for the next week.</p>
-      <label class="day" style="border:0;padding:0 0 16px"><span class="note" style="flex:none">Next shop is for</span>
+    return `<h2>Start next week?</h2><p class="lead">This clears the stock check, the shopping list, any extras and this week’s one-off meals.</p>
+      <label class="fl" for="next-week">Next shop is for</label>
       <select class="pretty" id="next-week">${weeks.map((w) => `<option value="${w}" ${w === next ? 'selected' : ''}>Week ${w}</option>`).join('')}</select></label>
       <button class="btn primary" data-action="finish-ok">Start next week</button>
       <button class="btn ghost" data-action="close-sheet">Not yet</button>`;
@@ -450,10 +482,22 @@ function moveAisle(i, dir) {
 
 const actions = {
   'plan-week'(el) { ui.planWeek = el.dataset.week; render(); },
-  'move-dates'(el) {
-    const to = isoDate(plusDays(shopStart(), Number(el.dataset.by)));
-    if (to < isoDate(plusDays(thisMonday(), -7))) return toast('That week has already gone');
-    update({ 'shop.start': to });
+  dates() { openSheet({ type: 'dates' }); },
+  'set-start'(el) { closeSheet(); update({ 'shop.start': el.dataset.to }); },
+  'open-day'(el) { openSheet({ type: 'day', w: el.dataset.week, d: el.dataset.day || null, q: '' }); },
+  'pick-meal'(el) {
+    const { w, d } = ctx.ui.sheet, to = el.dataset.to, wk = S.weeks[w]; if (!wk) return closeSheet();
+    if (!d) { closeSheet(); return update({ [`weeks.${w}.daily.${to}`]: true, ...stamp() }); }
+    if (to === (S.meals[dayMeal(w, d)] ? dayMeal(w, d) : '')) return closeSheet();
+    if (d in wk.once && to === (wk.days[d] || '')) { closeSheet(); return update({ [`weeks.${w}.once.${d}`]: DEL, ...stamp() }); }   // picked the usual meal again
+    openSheet({ type: 'day-change', w, d, to });
+  },
+  'pick-new'() {
+    const m = ctx.ui.sheet, name = cap(m.q.trim()), id = uniqueId(slug(name), S.meals);
+    const ch = { [`meals.${id}`]: { name, ings: {} } };
+    if (!m.d) { closeSheet(); return update({ ...ch, [`weeks.${m.w}.daily.${id}`]: true, ...stamp() }); }
+    update(ch); S.meals[id] ||= { name, ings: {} };   // shown straight away in the question below
+    openSheet({ type: 'day-change', w: m.w, d: m.d, to: id });
   },
   'add-week'() {
     const id = String(Math.max(0, ...weekIds().map(Number)) + 1);
@@ -463,26 +507,30 @@ const actions = {
     const w = el.dataset.week;
     openConfirm(`Delete week ${w}?`, 'Its meals are removed from the plan. The meals themselves are kept.', 'Delete week', () => {
       const ch = { [`weeks.${w}`]: DEL };
-      if (S.shop.week === w) ch['shop.week'] = weekIds().find((x) => x !== w);
+      if (S.shop.week === w) {
+        const ids = weekIds();
+        Object.assign(ch, { 'shop.week': ids[(ids.indexOf(w) + 1) % ids.length], 'shop.stock': {}, 'shop.got': {} });
+      }
       ui.planWeek = null; update(ch);
     });
   },
   'rm-daily'(el) { update({ [`weeks.${el.dataset.week}.daily.${el.dataset.id}`]: DEL, ...stamp() }); },
   'shop-week'(el) {
-    if (el.dataset.week === S.shop.week) return;
-    const w = el.dataset.week;
-    const go = () => { update({ 'shop.week': w, 'shop.start': S.shop.start && fromIso(S.shop.start) > new Date() ? S.shop.start : nextStart(), 'shop.stock': {}, 'shop.got': {}, ...stamp() }); ui.planWeek = w; toast(`Shopping for week ${w}`); };
-    if (Object.keys(S.shop.stock).length || Object.keys(S.shop.got).length) {
-      openConfirm(`Switch to week ${w}?`, 'This clears the current stock check and ticks. Extras you added are kept.', 'Switch week', go, { danger: false });
-    } else go();
+    const w = el.dataset.week; if (w === S.shop.week) return;
+    const start = switchStart(w), mon = fromIso(start);
+    const used = Object.keys(S.shop.stock).length || Object.keys(S.shop.got).length;
+    openConfirm(`Shop for week ${w}?`, `It’ll run from ${dayMonth(mon)} to ${dayMonth(plusDays(mon, 6))}.${used ? ' This clears the current stock check and ticks. Extras are kept.' : ''}`, `Shop for week ${w}`, () => {
+      update({ 'shop.week': w, 'shop.start': start, 'shop.stock': {}, 'shop.got': {}, ...stamp() }); ui.planWeek = w; toast(`Shopping for week ${w}`);
+    }, { danger: false });
   },
-  'meals-tab'(el) { ui.mealsTab = el.dataset.k; render(); },
+  'meals-tab'(el) { ui.mealsTab = el.dataset.k; render(); scrollTo(0, 0); },
+  aisles() { openSheet({ type: 'aisles' }); },
+  'open-ing'(el) { const i = S.ingredients[el.dataset.id]; if (i) openSheet({ type: 'ing', id: el.dataset.id, name: i.name, aisle: i.aisle || 'Other' }); },
+  'new-ing'() { const q = ui.ingSearch.trim(); openSheet({ type: 'ing', name: Object.values(S.ingredients).some((i) => i.name.toLowerCase().includes(q.toLowerCase())) ? '' : cap(q), aisle: q ? guessAisle(q, aisleOrder()) : 'Other' }); if (!ctx.ui.sheet.name) document.getElementById('ing-name').focus(); },
   'new-meal'() {
     const q = ui.mealSearch.trim();
     const matches = q && mealList().some((m) => m.name.toLowerCase().includes(q.toLowerCase()));
-    openSheet({ type: 'new-meal', name: matches ? '' : q.charAt(0).toUpperCase() + q.slice(1) });
-    const input = document.getElementById('new-meal-name');   // focus inside the tap so the iPhone keyboard opens
-    input?.focus(); input?.setSelectionRange(input.value.length, input.value.length);
+    openSheet({ type: 'new-meal', name: matches ? '' : cap(q) });
   },
   /* from a recipe link */
   async 'read-link'(form, ev, f) {
@@ -606,14 +654,14 @@ const actions = {
       for (const [mid, m] of Object.entries(S.meals)) if (m.ings[id]) ch[`meals.${mid}.ings.${id}`] = DEL;
       if (S.shop.stock[id]) ch[`shop.stock.${id}`] = DEL;
       if (S.shop.got[id]) ch[`shop.got.${id}`] = DEL;
-      update(ch);
-    });
+      closeSheet(); update(ch); render(); toast(`${esc(ing.name)} deleted`);
+    }, { back: ctx.ui.sheet });
   },
   'aisle-up'(el) { moveAisle(+el.dataset.i, -1); },
   'aisle-down'(el) { moveAisle(+el.dataset.i, 1); },
   'del-aisle'(el) { const order = aisleOrder(); order.splice(+el.dataset.i, 1); update({ aisles: order }); },
-  'toggle-stock'(el) { const id = el.dataset.id; update({ [`shop.stock.${id}`]: S.shop.stock[id] ? DEL : true }); },
-  'reset-stock'() { openConfirm('Reset the stock check?', 'Everything goes back to “Need”.', 'Reset', () => update({ 'shop.stock': {} })); },
+  'toggle-stock'(el) { const id = el.dataset.id, ch = { [`shop.stock.${id}`]: S.shop.stock[id] ? DEL : true }; if (S.shop.got[id]) ch[`shop.got.${id}`] = DEL; update(ch); },
+  'reset-stock'() { openConfirm('Start the stock check again?', 'Everything goes back to “Need”, including things you’ve bought this week.', 'Start again', () => update({ 'shop.stock': {} })); },
   'toggle-got'(el) {
     const id = el.dataset.id;
     navigator.vibrate?.(8);
@@ -624,14 +672,11 @@ const actions = {
   finish() { openSheet({ type: 'finish' }); },
   // Mid-week shop finished: bought items become "in stock" so the next shop only lists what's still needed
   'shop-done'() {
-    const ch = {}; let n = 0;
-    for (const id of Object.keys(S.shop.got)) {
-      if (S.shop.extras[id]) ch[`shop.extras.${id}`] = DEL;
-      else if (S.ingredients[id]) ch[`shop.stock.${id}`] = 'bought';
-      ch[`shop.got.${id}`] = DEL; n++;
-    }
-    if (!n) return;
-    update(ch); toast(`${n} item${n === 1 ? '' : 's'} bought · list updated`);
+    // Only what's on the list now: something ticked and then dropped from the plan isn't counted
+    const ch = { 'shop.got': {} }, bought = shoppingItems().filter((i) => S.shop.got[i.id]);
+    if (!bought.length) return;
+    for (const i of bought) ch[i.extra ? `shop.extras.${i.id}` : `shop.stock.${i.id}`] = i.extra ? DEL : 'bought';
+    update(ch); toast(`${plural(bought.length, 'item')} bought`); scrollTo(0, 0);
   },
   'finish-ok'() {
     const next = document.getElementById('next-week').value;
@@ -642,21 +687,15 @@ const actions = {
   },
 
   /* text boxes and dropdowns (they run when changed) */
-  'set-day'(el, ev, to) {
-    const { week: w, day: d } = el.dataset;
-    const wk = S.weeks[w]; const usual = wk.days[d] || '';
-    if (to === dayMeal(w, d)) return;
-    if (d in wk.once && to === usual) return update({ [`weeks.${w}.once.${d}`]: DEL, ...stamp() });   // picked the usual meal again
-    openSheet({ type: 'day-change', w, d, to });
+  'rename-meal'(el, ev, value) {
+    const v = value.trim(), id = el.dataset.id, now = S.meals[id]?.name; if (!now || v === now) return;
+    if (!v || mealList().some((m) => m.id !== id && m.name.toLowerCase() === v.toLowerCase())) { el.value = now; if (v) toast(`You already have a meal called ${esc(v)}`, 3500); return; }
+    update({ [`meals.${id}.name`]: v });
   },
-  'add-daily'(el, ev, id) { if (id) update({ [`weeks.${el.dataset.week}.daily.${id}`]: true, ...stamp() }); },
-  'rename-meal'(el, ev, value) { const v = value.trim(); if (v && v !== S.meals[el.dataset.id]?.name) update({ [`meals.${el.dataset.id}.name`]: v }); },
-  'rename-ing'(el, ev, value) { const v = value.trim(); if (v && v !== S.ingredients[el.dataset.id]?.name) update({ [`ingredients.${el.dataset.id}.name`]: v }); else el.value = S.ingredients[el.dataset.id]?.name || ''; },
-  'set-aisle'(el, ev, aisle) { update({ [`ingredients.${el.dataset.id}.aisle`]: aisle }); },
   'rename-aisle'(el, ev, value) {
     const from = el.dataset.old, to = value.trim();
     if (!to || to === from) { el.value = from; return; }
-    const ch = { aisles: aisleOrder().map((a) => (a === from ? to : a)) };
+    const ch = { aisles: [...new Set(aisleOrder().map((a) => (a === from ? to : a)))] };   // the same name as another aisle joins them together
     for (const [id, i] of Object.entries(S.ingredients)) if ((i.aisle || 'Other') === from) ch[`ingredients.${id}.aisle`] = to;
     for (const [id, x] of Object.entries(S.shop.extras)) if ((x.aisle || 'Other') === from) ch[`shop.extras.${id}.aisle`] = to;
     update(ch);
@@ -672,23 +711,29 @@ const actions = {
     update({ [`meals.${id}`]: { name, ings: {} } });
     openSheet({ type: 'meal', id });
   },
-  'add-ing'(form, ev, f) {
-    const name = f.name.trim(); if (!name) return;
-    if (Object.values(S.ingredients).some((i) => i.name.toLowerCase() === name.toLowerCase())) return toast(`${esc(name)} is already on the list`);
-    form.reset();
-    addIngredient(name, f.aisle); toast(`${esc(name)} added`);
+  'save-ing'(form, ev, f) {
+    const { id } = ctx.ui.sheet, name = f.name.trim(); if (!name) return;
+    if (Object.entries(S.ingredients).some(([x, i]) => x !== id && i.name.toLowerCase() === name.toLowerCase())) return toast(`You already have ${esc(name)}`, 3000);
+    closeSheet(); ui.ingSearch = '';
+    if (!id) { addIngredient(name, f.aisle); toast(`${esc(name)} added`); }
+    else if (S.ingredients[id]) update({ [`ingredients.${id}.name`]: name, [`ingredients.${id}.aisle`]: f.aisle });
+    render();
   },
   'add-aisle'(form, ev, f) {
     const name = f.name.trim(); if (!name) return;
-    if (aisleOrder().includes(name)) return toast('That aisle already exists');
-    form.reset();
+    if (aisleOrder().some((a) => a.toLowerCase() === name.toLowerCase())) return toast('That aisle already exists');
+    form.elements.name.value = ''; ctx.ui.sheet.name = '';
     update({ aisles: [...aisleOrder(), name] });
   },
   'add-extra'(form, ev, f) {
     const name = f.name.trim(); if (!name) return;
-    const known = Object.values(S.ingredients).find((i) => i.name.toLowerCase() === name.toLowerCase());
-    form.reset();
-    update({ [`shop.extras.x${rid()}`]: { name: known ? known.name : name, aisle: known ? known.aisle || 'Other' : 'Other', by: ctx.me.key, at: Date.now() } });
+    form.reset(); document.activeElement?.blur();
+    const same = (x) => x.toLowerCase() === name.toLowerCase();
+    const [id, known] = Object.entries(S.ingredients).find(([, i]) => same(i.name)) || [];
+    const onList = shoppingItems().find((i) => same(i.name));
+    if (onList) { if (S.shop.got[onList.id]) update({ [`shop.got.${onList.id}`]: DEL }); return toast(`${esc(onList.name)} is already on the list`); }
+    if (id && S.shop.stock[id] && neededFor(S.shop.week).has(id)) { update({ [`shop.stock.${id}`]: DEL }); return toast(`${esc(known.name)} is back on the list`); }   // they had it, but need more
+    update({ [`shop.extras.x${rid()}`]: { name: known ? known.name : cap(name), aisle: known ? known.aisle || 'Other' : guessAisle(name, aisleOrder()), by: ctx.me.key, at: Date.now() } });
   },
 };
 
@@ -700,6 +745,10 @@ document.addEventListener('input', (e) => {
   // While checking a recipe, keep names as they're typed
   if (e.target.id === 'recipe-name' && ctx.ui.sheet?.type === 'recipe') ctx.ui.sheet.name = e.target.value.trim();
   if (e.target.dataset?.action === 'row-name' && ctx.ui.sheet?.rows && e.target.value.trim()) ctx.ui.sheet.rows[e.target.dataset.i].name = e.target.value.trim();
+  // Remember what's typed or chosen in a pop-up, in case it's redrawn when the other phone changes something
+  if (e.target.dataset?.draft && ctx.ui.sheet) ctx.ui.sheet[e.target.dataset.draft] = e.target.value;
+  if (e.target.id === 'day-search') document.getElementById('day-list').innerHTML = dayListHTML(ctx.ui.sheet);
+  if (e.target.id === 'ings-search') { ui.ingSearch = e.target.value; document.getElementById('ings-list').innerHTML = ingListHTML(); }
   if (e.target.id === 'meal-search') {
     ui.mealSearch = e.target.value;
     const box = document.getElementById('meal-list');
@@ -714,7 +763,7 @@ document.addEventListener('input', (e) => {
 document.addEventListener('keydown', (e) => {
   // The shopping list's rows are ticked with Enter or Space too
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[role=checkbox][data-action]')) { e.preventDefault(); e.target.click(); }
-  if (e.key === 'Enter' && e.target.id === 'meal-search') e.target.blur();
+  if (e.key === 'Enter' && ['meal-search', 'ings-search', 'day-search'].includes(e.target.id)) e.target.blur();
   // In a meal: Enter ticks the only match, or adds what's typed as a new ingredient
   if (e.key === 'Enter' && e.target.id === 'ing-search' && ctx.ui.sheet?.type === 'meal') {
     e.preventDefault();
@@ -738,12 +787,10 @@ startApp({
   actions,
   logo: (size) => size === 'big' ? undefined : '',   // no logo in the header; the app icon on sign-in
   pageTitle(tab) {
-    if (tab === 'plan') return ['Meal plan', `${weekIds().length}-week rotation · shopping for week ${esc(S.shop.week)}`];
-    if (tab === 'stock') {
-      const has = neededFor(S.shop.week).size;
-      return ['Stock check', has ? `Week ${esc(S.shop.week)} · tap anything you've already got` : `Week ${esc(S.shop.week)}`];
-    }
-    if (tab === 'shop') { const n = shoppingItems().length; return ['Shopping list', `Week ${esc(S.shop.week)} · ${n} item${n === 1 ? '' : 's'}`]; }
+    const week = `Week ${esc(S.shop.week)} · ${weekRange(S.shop.week)}`;
+    if (tab === 'plan') return ['Meal plan', `Shopping for week ${esc(S.shop.week)}`];
+    if (tab === 'stock') return ['Stock check', neededFor(S.shop.week).size ? 'Tap what you’ve already got' : week];
+    if (tab === 'shop') return ['Shopping list', week];
     if (ui.mealsTab === 'ings') return ['Ingredients', `${Object.keys(S.ingredients).length} ingredients`];
     if (ui.mealsTab === 'settings') return ['Settings', esc(S.name || '')];
     return ['Meals', `${Object.keys(S.meals).length} meals`];

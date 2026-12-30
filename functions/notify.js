@@ -54,7 +54,9 @@ function notificationsFor(before, after, now = Date.now()) {
 /** Checked once an hour for each person with notifications on. local = their own time: { hour, weekday (0 = Sunday), date } */
 function remindersFor(family, person, local) {
   if (local.weekday !== 0 || local.hour !== 18) return [];
-  const week = family.shop?.week;
+  // If the week being shopped for has already begun, tomorrow's is the one after it (unless they've already moved on)
+  const weeks = Object.keys(family.weeks || {}).sort((a, b) => a - b), now = String(family.shop?.week), begun = family.shop?.start && family.shop.start <= local.date;
+  const week = begun ? weeks[(weeks.indexOf(now) + 1) % weeks.length] : now;
   const wk = family.weeks?.[week];
   const planned = DAYS.filter((d) => dayMeal(wk, d) && family.meals?.[dayMeal(wk, d)]).length;
   return [{ type: 'reminders', to: 'everyone', tag: `reminder-${local.date}`,

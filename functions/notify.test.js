@@ -67,3 +67,12 @@ test('the Sunday 6pm reminder', () => {
   assert.equal(remindersFor(base, {}, { hour: 18, weekday: 1, date: '2026-12-07' }).length, 0);
   assert.equal(remindersFor(base, {}, { hour: 9, weekday: 0, date: '2026-12-06' }).length, 0);
 });
+
+test('the Sunday reminder names the week that starts tomorrow', () => {
+  const f = clone(base); f.weeks[2] = { days: { Tue: 'lasagne', Wed: 'curry' }, once: {}, daily: {} };
+  const at = (week, start) => { f.shop.week = week; f.shop.start = start; return remindersFor(f, {}, { hour: 18, weekday: 0, date: '2027-01-03' })[0]; };
+  assert.equal(at('1', '2026-12-28').title, 'Week 2 is next');
+  assert.match(at('1', '2026-12-28').body, /^2 dinners planned/);
+  assert.equal(at('2', '2026-12-28').title, 'Week 1 is next');
+  assert.equal(at('2', '2027-01-04').title, 'Week 2 is next');
+});

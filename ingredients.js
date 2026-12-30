@@ -103,7 +103,7 @@ const AISLES = [
   ['Dairy', /\b(milk|cheese|butter|cream|yoghurt|yogurt|egg|feta|halloumi|mozzarella|parmesan|cheddar|creme fraiche|mascarpone|ricotta|paneer)\b/],
   ['Fish', /\b(fish|salmon|cod|haddock|tuna|prawn|mackerel|sardine|anchovy|seabass|trout|squid|mussel|crab)\b/],
   ['Meat', /\b(chicken|beef|pork|lamb|mince|bacon|sausage|ham|turkey|duck|steak|lardon|pancetta|chorizo|salami|meatball)\b/],
-  ['Carbs', /\b(pasta|rice|noodle|bread|wrap|tortilla|pitta|naan|flour|couscous|quinoa|spaghetti|penne|macaroni|tagliatelle|linguine|lasagne|pastry|bun|roll|breadcrumb|oat|lentil|chickpea|bulgur|kidney bean|butter bean|cannellini bean|black bean|baked bean)\b/],
+  ['Carbs', /\b(pasta|rice|noodle|bread|wrap|tortilla|pitta|naan|flour|couscous|quinoa|spaghetti|penne|macaroni|tagliatelle|linguine|lasagne|pastry|bun|bread roll|breadcrumb|oat|lentil|chickpea|bulgur|kidney bean|butter bean|cannellini bean|black bean|baked bean)\b/],
   ['Fruit & Veg', /\b(onion|garlic|pepper|tomato|carrot|celery|courgette|aubergine|potato|broccoli|cauliflower|spinach|kale|cabbage|lettuce|cucumber|mushroom|leek|pea|bean|sweetcorn|corn|squash|pumpkin|avocado|lemon|lime|orange|apple|banana|berry|strawberry|raspberry|blueberry|mango|ginger|chilli|coriander|parsley|basil|mint|thyme|rosemary|dill|chive|sage|shallot|beetroot|radish|rocket|salad|asparagus|parsnip|turnip|swede|fennel|pak choi|beansprout)\b/],
 ];
 const CUPBOARD = /\b(powder|dried|cumin|paprika|turmeric|cinnamon|oregano|nutmeg|spice|seasoning|salt|blackpepper|whitepepper|sugar|bay)\b/;
