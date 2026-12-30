@@ -1,0 +1,33 @@
+# Sends functions/ to Firebase whenever it changes on main, so nobody needs Cloud Shell for it.
+# Set up once with scripts/setup-auto-deploy.sh. There's no key or password anywhere: Google trusts
+# this one repo's main branch directly, so the names below are safe to be public.
+name: Deploy functions
+on:
+  push:
+    branches: [main]
+    paths: ['functions/**', 'firebase.json', '.firebaserc']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: deploy-functions
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install --no-audit --no-fund && npm test
+        working-directory: functions
+      - run: npm install --global firebase-tools@16.0.1 --no-audit --no-fund
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/521434486255/locations/global/workloadIdentityPools/github/providers/meal-planner
+          service_account: github-deploy@meal-planner-b6ad8.iam.gserviceaccount.com
+      - run: firebase deploy --only functions --project meal-planner-b6ad8 --force --non-interactive
